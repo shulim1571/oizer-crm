@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { OverBalanceWarning } from '../components/CampaignBalanceNote';
 import { Link } from 'react-router-dom';
-import { Plus, TriangleAlert, X } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import DataTable, { type Column } from '../components/DataTable';
 import DateNote from '../components/DateNote';
 import SearchSelect from '../components/SearchSelect';
@@ -101,9 +101,8 @@ export function RequestPayoutDialog({ campaignId, onClose, onSaved }: { campaign
         </label>
         <label className="field check"><input type="checkbox" checked={full} onChange={e => setFull(e.target.checked)} /><span>Full balance</span></label>
       </div>
-      {!full && balance != null && n > balance && (
-        <p className="date-note"><TriangleAlert size={16} /> This is more than the balance and would leave it at {money(balance - n)}. The office can still approve it.</p>
-      )}
+      {/* The same warning the office sees (Shulim, 2026-11-29); the request can still be sent. */}
+      {!full && balance != null && n > balance && <OverBalanceWarning amount={n} balance={balance} next="You can still send the request; the office decides." />}
       <label className="field"><span>Recipient *</span>
         {payee ? (
           <div className="chosen">{payee.name} <button type="button" className="link" onClick={() => { setPayee(null); setRecipient(''); }}>Change</button></div>
@@ -230,7 +229,7 @@ export function ApprovePayout({ requestId, onAct }: { requestId: string; onAct: 
       </dl>
       {flag && <div className="error"><b>Do Not Pay.</b> {flag.reason ?? 'No reason given.'} You can still approve this if it's right.</div>}
       {/* Above the balance: a clear warning, and the payout can still be approved (Shulim, 2026-11-29, Moshe's site review). */}
-      {balance != null && n > balance && <OverBalanceWarning amount={n} balance={balance} />}
+      {balance != null && n > balance && <OverBalanceWarning amount={n} balance={balance} next="You can still approve it." />}
       <div className="fields">
         <label className="field"><span>Payee</span>
           <SearchSelect value={payee} options={payees} onChange={setPayee} placeholder={`New payee: ${r.recipient_name}`} />

@@ -62,11 +62,11 @@ export function AvailableLine({ a }: { a: Row }) {
  * A payout above the campaign's balance (Moshe's site review; Shulim, 2026-11-29): a clear warning before it's saved,
  * saying how far below zero it takes the campaign. It doesn't stop the payout.
  */
-export function OverBalanceWarning({ amount, balance }: { amount: number; balance: number }) {
+export function OverBalanceWarning({ amount, balance, next = 'You can still save it.' }: { amount: number; balance: number; next?: string }) {
   return (
     <div className="over-balance-warning" role="alert">
       <b>This payout is more than the campaign's balance.</b> It pays out {money(amount)} from a balance of {money(balance)},
-      leaving the campaign {money(balance - amount)} (below zero). You can still save it.
+      leaving the campaign {money(balance - amount)} (below zero). {next}
     </div>
   );
 }
