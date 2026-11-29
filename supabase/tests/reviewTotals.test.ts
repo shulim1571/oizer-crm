@@ -43,4 +43,13 @@ describe('totals agree between screens', () => {
       expect(Number(r.balance), r.id).toBeCloseTo(Number(r.combined_raised) - Number(r.combined_fees) - Number(r.combined_expenses), 2);
     expect(Number(list.find(r => r.id === '1003T')!.balance)).toBe(0);   // a team shows "Shared (in parent)"
   });
+
+  // Item 4: the books check counts campaigns below zero of every status; it now says so.
+  it('says the books check counts campaigns below zero of every status', async () => {
+    const [check] = (await db.query<Record<string, any>>(`select label, n from public.integrity_checks($1) where check_key = 'negative_balance'`, [OIZER])).rows;
+    expect(check.label).toBe('Campaigns below zero, of every status (active, archived and closed)');
+    const [{ all }] = (await db.query<Record<string, any>>(`select count(*) as all from public.campaign_summary where org_id = $1 and pool_id is null and balance < 0`, [OIZER])).rows;
+    expect(Number(check.n)).toBe(Number(all));
+  });
 });
+

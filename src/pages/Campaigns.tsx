@@ -104,7 +104,8 @@ export default function Campaigns({ mode }: { mode: Mode }) {
         onOpen={r => nav(`/campaigns/${encodeURIComponent(r.id)}`)}
         summary={data && <Totals rows={(data ?? []).filter(r => !belowZero || (r.balance_mode !== 'shared' && Number(r.balance) < 0))} />}
         actions={<>
-          <button type="button" className={`btn ${belowZero ? 'primary' : ''}`} aria-pressed={belowZero} onClick={() => setBelowZero(b => !b)}>
+          <button type="button" className={`btn ${belowZero ? 'primary' : ''}`} aria-pressed={belowZero} onClick={() => setBelowZero(b => !b)}
+            title={`${TITLES[mode]} below zero. The Dashboard's books check counts campaigns below zero of every status.`}>
             Below zero{data ? ` (${data.filter(r => r.balance_mode !== 'shared' && Number(r.balance) < 0).length})` : ''}
           </button>
           {isAdmin && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={16} /> New campaign</button>}

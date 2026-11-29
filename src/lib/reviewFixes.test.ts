@@ -32,5 +32,9 @@ describe("Moshe's site review fixes", () => {
     expect(countedLabel(0, 1)).toBe('0 of 1 transaction counted');
     expect(read('src/pages/Donations.tsx')).toContain("countedLabel(Number(totals.data?.counted ?? 0), data?.count)");
   });
+
+  it("Campaigns' Below zero button says which campaigns it counts", () => {
+    expect(read('src/pages/Campaigns.tsx')).toContain("title={`${TITLES[mode]} below zero. The Dashboard's books check counts campaigns below zero of every status.`}");
+  });
 });
 
