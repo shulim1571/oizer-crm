@@ -1,4 +1,5 @@
 import AddressEditor from '../components/AddressEditor';
+import { donorMatchLabel, searchWords } from '../lib/countText';
 import { lastFirst } from '../lib/nameSort';
 import { applyColumnFilters, useDonationEditor } from './Donations';
 import PageTabs, { usePageTab } from '../components/PageTabs';
@@ -62,7 +63,7 @@ const DONOR_COLUMNS: Column[] = [
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function donorSearch(base: any, text: string, phoneIds: string[] | null) {
   let s = base;
-  const words = text.trim().replace(/[,()*%\\"]/g, ' ').split(/\s+/).filter(Boolean);
+  const words = searchWords(text);
   const byPhone = phoneIds?.length ? `,id.in.(${phoneIds.map(id => `"${id.replace(/"/g, '')}"`).join(',')})` : '';
   if (words.length > 1 && byPhone) {
     // "718 555 0100": the digits together match a phone; or every word matches a name.
@@ -103,8 +104,11 @@ export function DonorsPage() {
     const col = DONOR_COLUMNS.find(c => c.key === sort.key)?.filter?.column ?? 'total_given';
     return s.order(col, { ascending: asc, nullsFirst: false }).order('id');
   };
+  // Only characters the search can't use (a lone quote mark): nothing to look for, so no matches (it listed everyone).
+  const nothingToSearch = !!debounced && searchWords(debounced).length === 0 && digits.length < 4;
   const list = useQuery(async () => {
     if (!query || (digits.length >= 4 && phone.loading)) return null;
+    if (nothingToSearch) return { rows: [] as Row[], count: 0 };
     const size = query.pageSize;
     const { data, count, error } = await ordered(conditions(supabase.from('donor_summary').select('*', { count: 'exact' })))
       .range(page * size, page * size + size - 1);
@@ -121,8 +125,8 @@ export function DonorsPage() {
       <DataTable
         title={isAdmin ? 'Donors' : 'My Donors'}
         viewKey="Donors (server)"
-        subtitle={debounced
-          ? `${count.toLocaleString()} donor${count === 1 ? '' : 's'} match “${debounced}”`
+        subtitle={nothingToSearch ? 'Type a name, phone, email or ID to search'
+          : debounced ? donorMatchLabel(count, debounced)
           : `${count.toLocaleString()} donor${count === 1 ? '' : 's'}`}
         rows={list.data?.rows ?? []}
         loading={list.loading || !query}

@@ -72,5 +72,29 @@ describe("Moshe's site review fixes", () => {
     const r = read('src/pages/Reports.tsx');
     expect(r).toContain("const key = String(l.source_tag ?? '').trim().toLowerCase();");
   });
+
+  it('the Transactions heading names the type shown', async () => {
+    const { transactionsHeading } = await import('./countText');
+    expect(transactionsHeading('Successful')).toBe('Transactions: Successful');
+    expect(transactionsHeading('')).toBe('All Transactions');
+    expect(read('src/pages/Donations.tsx')).toContain("title={!filter && title === 'All Transactions' ? transactionsHeading(kindFilter) : title}");
+  });
+
+  it('a donor search of only a quote mark finds nobody, and one match says "matches"', async () => {
+    const { searchWords, donorMatchLabel } = await import('./countText');
+    expect(searchWords('"')).toEqual([]);
+    expect(searchWords(' "Cohen" ')).toEqual(['Cohen']);
+    expect(donorMatchLabel(1, 'Cohen')).toBe('1 donor matches “Cohen”');
+    expect(donorMatchLabel(3712, 'a')).toBe('3,712 donors match “a”');
+    const d = read('src/pages/Donors.tsx');
+    expect(d).toContain('if (nothingToSearch) return { rows: [] as Row[], count: 0 };');
+    expect(d).not.toMatch(/donor\$\{count === 1 \? '' : 's'\} match/);
+  });
+
+  it("Balance after reads the whole statement, not its first 1,000 lines", () => {
+    const st = read('src/pages/campaignStatement.tsx');
+    expect(st).toContain(".order('at').order('kind').order('id').range(a, b)");
+    expect(st).toContain('fetchAll(');
+  });
 });
 

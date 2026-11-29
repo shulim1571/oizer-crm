@@ -1,7 +1,7 @@
 import type { Column } from '../components/DataTable';
 import { Pill } from '../components/Pill';
 import { dateTime, money } from '../lib/format';
-import { supabase, type Row } from '../lib/supabase';
+import { fetchAll, supabase, type Row } from '../lib/supabase';
 
 /**
  * A campaign's statement (Shulim, 2026-11-25): every movement of its money with the campaign balance after each one,
@@ -19,11 +19,15 @@ const KIND: Record<StatementLine['kind'], { label: string; tone: 'green' | 'ambe
 };
 const amount = (v: unknown) => (Number(v) ? money(v as number) : '');
 
-/** The statement, newest first like the other tabs. */
+/**
+ * The statement, newest first like the other tabs. Fetched a page at a time, in the statement's own order: one request
+ * returns at most 1,000 lines, so a campaign with more lost its newest ones, and their "Balance after" showed a dash
+ * (Moshe's site review, Shulim 2026-11-29).
+ */
 export async function loadStatement(campaignId: string): Promise<StatementLine[]> {
-  const { data, error } = await supabase.rpc('campaign_statement', { p_campaign: campaignId });
-  if (error) throw new Error(error.message);
-  return ((data ?? []) as StatementLine[]).slice().reverse();
+  const lines = await fetchAll((a, b) => supabase.rpc('campaign_statement', { p_campaign: campaignId })
+    .order('at').order('kind').order('id').range(a, b) as never) as unknown as StatementLine[];
+  return lines.slice().reverse();
 }
 
 export const statementColumns = (showCampaign: boolean): Column[] => [

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { countedLabel } from '../lib/countText';
+import { countedLabel, transactionsHeading } from '../lib/countText';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CreditCard, Plus, X } from 'lucide-react';
 import { Overlay } from './Pledges';
@@ -341,7 +341,7 @@ export function PagedDonations({ title, filter }: { title: string; filter?: { co
   return (
     <>
       <DataTable
-        title={title}
+        title={!filter && title === 'All Transactions' ? transactionsHeading(kindFilter) : title}
         viewKey={filter ? 'Transactions (filtered)' : 'All Transactions'}
         exportName={filter ? `${title}-${filter.value}` : title}
         subtitle={`${(data?.count ?? 0).toLocaleString()} transaction${data?.count === 1 ? "" : "s"}`}
