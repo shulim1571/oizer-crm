@@ -477,7 +477,12 @@ table.grid { border-collapse: separate; border-spacing: 0; width: 100%; }
 .calendar-line.holiday { font-weight: 600; color: var(--info); }
 .calendar-count { margin-top: auto; padding: 4px 8px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-text); font-weight: 500; }
 .calendar-count.over { background: var(--neg-soft); color: var(--neg); font-weight: 600; }
+.calendar-count .short { display: none; }
+.calendar-day > * { white-space: normal; max-width: 100%; }
 @media (max-width: 720px) {
+  .calendar-count { padding: 0 4px; text-align: center; }
+  .calendar-count .long { display: none; }
+  .calendar-count .short { display: inline; }
   .calendar-day { min-height: 76px; padding: 4px; font-size: 11px; }
   .calendar-dates { flex-direction: column; gap: 0; }
   .calendar-weekday { font-size: 11px; padding: 4px 4px; overflow: hidden; }
@@ -671,6 +676,19 @@ ul.plain li { padding: 8px 0; }
   .view, .detail { padding: var(--space-4); }
   .content > .view { height: auto; }
   .table-wrap { max-height: 70vh; }
+}
+
+/* Phones (Moshe's site review, items 6-7, Shulim 2026-11-29): one 56px row held the menu, search, Campaign ID, New
+   donation, bell, Refresh and Help, so the search shrank to an empty pill, the Campaign ID box was cut to "Campaign"
+   and Refresh and Help went past the edge. The bar takes two rows: the menu with the buttons on the right, then
+   search and Campaign ID side by side, full width. */
+@media (max-width: 640px) {
+  .app { grid-template: "top" auto "main" 1fr / minmax(0, 1fr); }
+  .topbar { flex-wrap: wrap; row-gap: var(--space-2); padding: var(--space-2) var(--space-4); min-height: var(--top-h); }
+  .topbar .menu-btn { margin-right: auto; }
+  .topbar .search { order: 10; flex: 1 1 calc(100% - 136px); width: auto; margin-left: 0; }
+  .topbar .id-jump-form { order: 11; flex: none; }
+  .topbar .id-jump { width: 128px; }
 }
 
 /* Person cell */
@@ -946,6 +964,10 @@ tr.selected td { background: var(--accent-soft); }
 .calendar-line.booking { display: block; font-size: 11px; padding: 1px 4px; border-radius: 4px; background: var(--accent-soft); color: var(--accent-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 4px; }
 .calendar-line.booking.pending, .calendar-line.booking.waitlisted { background: #fff4e0; color: #8a5300; }
 .calendar-line.booking.declined { background: #fde8e8; color: #9b1c1c; text-decoration: line-through; }
+/* On a phone a day is ~50px wide: booking names were cut to "Sam…" (Moshe's site review, item 8) and wrapping them
+   breaks them mid-word. There the day shows how many machines are booked ("2/10"); tapping it lists the bookings, as
+   it already does for the times. */
+@media (max-width: 720px) { .calendar-line.booking { display: none; } }
 /* Steps across the top of a multi-step page. */
 .stepper { display: flex; gap: 8px; list-style: none; margin: 0 0 16px; padding: 0; flex-wrap: wrap; }
 .stepper li button { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 8px 16px 8px 8px; font: inherit; font-weight: 500; color: var(--text-2); cursor: pointer; }

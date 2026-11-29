@@ -108,7 +108,12 @@ export default function CalendarPage() {
                 <span key={b.id} className={`calendar-line booking ${b.status}`}>{b.machine_nickname ? `#${b.machine_nickname} ` : ''}{b.fundraiser ?? 'No fundraiser'} · {b.campaign_id}</span>
               ))}
               {bookings.length > 0 && (
-                <span className={`calendar-count${over ? ' over' : ''}`}>{bookings.length} of {machines} machines{over ? ' · Over Capacity' : ''}</span>
+                // On a phone a day is ~50px wide, so the count is short there ("3/10"); the full words are in the tooltip
+                // (Moshe's site review, item 8, Shulim 2026-11-29: it was cut to "1 of 10 machin…").
+                <span className={`calendar-count${over ? ' over' : ''}`} title={`${bookings.length} of ${machines} machines${over ? ' · Over Capacity' : ''}`}>
+                  <span className="long">{bookings.length} of {machines} machines{over ? ' · Over Capacity' : ''}</span>
+                  <span className="short">{bookings.length}/{machines}{over ? ' !' : ''}</span>
+                </span>
               )}
             </button>
           );

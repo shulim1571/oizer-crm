@@ -54,5 +54,18 @@ describe("Moshe's site review fixes", () => {
     expect(d).toContain('{waiting} waiting on the Task Sheet');
     expect(d).not.toContain('<Link to="/task-sheet">on the Task Sheet</Link>');
   });
+
+  it('phones get a two-row top bar and a calendar that fits', () => {
+    const css = read('src/styles.css');
+    const phone = css.slice(css.indexOf('@media (max-width: 640px) {\n  .app { grid-template: "top" auto'));
+    expect(phone).toMatch(/\.topbar \{ flex-wrap: wrap;/);
+    expect(phone).toMatch(/\.topbar \.search \{ order: 10; flex: 1 1 calc\(100% - 136px\);/);
+    expect(phone).toMatch(/\.topbar \.id-jump \{ width: 128px; \}/);
+    expect(css).toContain('@media (max-width: 720px) { .calendar-line.booking { display: none; } }');
+    expect(css).toContain('.calendar-count .short { display: inline; }');
+    const cal = read('src/pages/Calendar.tsx');
+    expect(cal).toContain('<span className="short">{bookings.length}/{machines}{over ? \' !\' : \'\'}</span>');
+    expect(cal).toContain("title={`${bookings.length} of ${machines} machines${over ? ' · Over Capacity' : ''}`}");
+  });
 });
 
