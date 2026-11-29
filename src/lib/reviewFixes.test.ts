@@ -96,5 +96,18 @@ describe("Moshe's site review fixes", () => {
     expect(st).toContain(".order('at').order('kind').order('id').range(a, b)");
     expect(st).toContain('fetchAll(');
   });
+
+  it('payouts above the balance get a clear warning before saving, and can still be saved', () => {
+    const note = read('src/components/CampaignBalanceNote.tsx');
+    expect(note).toContain('export function OverBalanceWarning');
+    expect(note).toContain("<div className=\"over-balance-warning\" role=\"alert\">");
+    expect(note).toContain('{after !== null && after < 0 && <OverBalanceWarning amount={Number(amount)} balance={balance} />}');
+    expect(note).toContain("select('id, internal_name, balance, balance_mode, pending_balance, pool_id')");   // a team's: its parent's
+    const p = read('src/pages/Payouts.tsx');
+    expect(p).toContain('{balance != null && n > balance && <OverBalanceWarning amount={n} balance={balance} />}');
+    expect(p).toContain('disabled={!(n > 0)}');                    // still allowed
+    expect(p).not.toContain('p_over_balance');
+    expect(read('src/lib/schemas.ts')).not.toContain('over_balance_ok');
+  });
 });
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { OverBalanceWarning } from '../components/CampaignBalanceNote';
 import { Link } from 'react-router-dom';
 import { Plus, TriangleAlert, X } from 'lucide-react';
 import DataTable, { type Column } from '../components/DataTable';
@@ -28,8 +29,13 @@ const REQUEST_STATUS: Record<string, { label: string; tone: 'green' | 'red' | 'a
 const RequestPill = ({ status }: { status: string }) => <Pill tone={REQUEST_STATUS[status]?.tone ?? ''}>{REQUEST_STATUS[status]?.label ?? status}</Pill>;
 const amountText = (r: Row) => (r.full_balance ? 'Full balance' : money(r.amount));
 
+/** The balance a payout from this campaign comes out of: a team's is its parent's, which it shares. */
 async function campaignBalance(id: string) {
-  const { data } = await supabase.from('campaign_summary').select('balance').eq('id', id).maybeSingle();
+  const { data } = await supabase.from('campaign_summary').select('balance, pool_id').eq('id', id).maybeSingle();
+  if (data?.pool_id) {
+    const { data: pool } = await supabase.from('campaign_summary').select('balance').eq('id', data.pool_id).maybeSingle();
+    return pool ? Number(pool.balance) : null;
+  }
   return data ? Number(data.balance) : null;
 }
 
@@ -223,7 +229,8 @@ export function ApprovePayout({ requestId, onAct }: { requestId: string; onAct: 
         {balance != null && <><dt>Balance</dt><dd>{money(balance)}</dd></>}
       </dl>
       {flag && <div className="error"><b>Do Not Pay.</b> {flag.reason ?? 'No reason given.'} You can still approve this if it's right.</div>}
-      {balance != null && n > balance && <p className="date-note"><TriangleAlert size={16} /> Paying this leaves the balance at {money(balance - n)}.</p>}
+      {/* Above the balance: a clear warning, and the payout can still be approved (Shulim, 2026-11-29, Moshe's site review). */}
+      {balance != null && n > balance && <OverBalanceWarning amount={n} balance={balance} />}
       <div className="fields">
         <label className="field"><span>Payee</span>
           <SearchSelect value={payee} options={payees} onChange={setPayee} placeholder={`New payee: ${r.recipient_name}`} />

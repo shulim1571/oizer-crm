@@ -6,19 +6,26 @@ import { supabase, type Row } from '../lib/supabase';
 export default function CampaignBalanceNote({ campaignId, amount }: { campaignId: string | null | undefined; amount?: unknown }) {
   const q = useQuery(async () => {
     if (!campaignId) return null;
-    const { data } = await supabase.from('campaign_summary').select('id, internal_name, balance, balance_mode, pending_balance').eq('id', campaignId).maybeSingle();
+    const { data } = await supabase.from('campaign_summary').select('id, internal_name, balance, balance_mode, pending_balance, pool_id').eq('id', campaignId).maybeSingle();
+    // A team's payouts come out of its parent's balance, which it shares (and which the payout check uses).
+    if (data?.pool_id) {
+      const { data: pool } = await supabase.from('campaign_summary').select('balance').eq('id', data.pool_id).maybeSingle();
+      return { ...data, pool_balance: pool?.balance ?? null } as Row;
+    }
     return data as Row | null;
   }, [campaignId], { live: ['gifts', 'payouts', 'transfers', 'campaigns'] });
   const avail = useAvailable(campaignId);
   const c = q.data as Row | null | undefined;
   if (!campaignId || !c) return null;
-  const balance = Number(c.balance ?? 0);
+  const shared = c.pool_id != null;
+  const balance = Number((shared ? c.pool_balance : c.balance) ?? 0);
   const after = Number(amount) > 0 ? balance - Number(amount) : null;
   return (
     <div className={`balance-note ${balance < 0 ? 'neg' : ''}`} role="status">
-      <span>Campaign {c.id} balance now: <b>{c.balance_mode === 'shared' ? 'shared with its parent' : money(balance)}</b></span>
+      <span>{shared ? <>Campaign {c.id} shares the balance of #{c.pool_id}: </> : <>Campaign {c.id} balance now: </>}<b>{money(balance)}</b></span>
       {Number(c.pending_balance) > 0 && <span className="muted small"> · {money(c.pending_balance)} pending, not in the balance</span>}
-      {after !== null && c.balance_mode !== 'shared' && <span className={after < 0 ? 'neg-text' : 'muted small'}> · after this payout: {money(after)}</span>}
+      {after !== null && after >= 0 && <span className="muted small"> · after this payout: {money(after)}</span>}
+      {after !== null && after < 0 && <OverBalanceWarning amount={Number(amount)} balance={balance} />}
       {avail && c.balance_mode !== 'shared' && <AvailableLine a={avail} />}
     </div>
   );
@@ -48,5 +55,18 @@ export const availableNote = (a: Row) => {
 export function AvailableLine({ a }: { a: Row }) {
   return (
     <span className="muted small" title={availableNote(a)}> · available to pay out: <b>{money(a.available)}</b> <span className="available-why">({availableNote(a)})</span></span>
+  );
+}
+
+/**
+ * A payout above the campaign's balance (Moshe's site review; Shulim, 2026-11-29): a clear warning before it's saved,
+ * saying how far below zero it takes the campaign. It doesn't stop the payout.
+ */
+export function OverBalanceWarning({ amount, balance }: { amount: number; balance: number }) {
+  return (
+    <div className="over-balance-warning" role="alert">
+      <b>This payout is more than the campaign's balance.</b> It pays out {money(amount)} from a balance of {money(balance)},
+      leaving the campaign {money(balance - amount)} (below zero). You can still save it.
+    </div>
   );
 }

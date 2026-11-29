@@ -1010,6 +1010,11 @@ tr.selected td { background: var(--accent-soft); }
 }
 .balance-note { border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
 .balance-note.neg b, .neg-text { color: var(--red, #c0392b); }
+/* A payout above the campaign's balance: a clear warning, not a block (Shulim, 2026-11-29). Dark text on the soft
+   red, the heading in red, so it reads in both themes. */
+.over-balance-warning { margin-top: 8px; padding: 8px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: var(--danger-soft); color: var(--text); font-size: 14px; line-height: 20px; }
+.over-balance-warning b { color: var(--danger); }
 /* Small buttons (row actions, dense spots): 32px, 14/20 500 (Trubase UI row button). */
 .btn.small { height: var(--control-h); padding: 0 12px; font-weight: var(--fw-medium); gap: 4px; white-space: nowrap; }
 
