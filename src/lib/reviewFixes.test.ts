@@ -23,5 +23,14 @@ describe("Moshe's site review fixes", () => {
     expect(listMoney(plain, 'raised')).toBe(500);
     expect(hasTeams({ ...parent, balance_mode: 'shared' })).toBe(false);   // a team keeps its own figures
   });
+
+  it('Transactions summary says how many of the listed transactions are counted', async () => {
+    const { countedLabel } = await import('./countText');
+    expect(countedLabel(3873, 3877)).toBe('3,873 of 3,877 transactions counted');
+    expect(countedLabel(3877, 3877)).toBe('3,877 transactions');
+    expect(countedLabel(1, 1)).toBe('1 transaction');
+    expect(countedLabel(0, 1)).toBe('0 of 1 transaction counted');
+    expect(read('src/pages/Donations.tsx')).toContain("countedLabel(Number(totals.data?.counted ?? 0), data?.count)");
+  });
 });
 

@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest';
 describe('Transactions summary wording', () => {
   const src = readFileSync('src/pages/Donations.tsx', 'utf8');
   it('says transactions, singular or plural', () => {
-    expect(src).toContain("transaction{Number(totals.data?.counted) === 1 ? '' : 's'}");
+    // The words are in countedLabel now (src/lib/countText.ts, Moshe's site review 2026-11-29).
+    expect(src).toContain('countedLabel(Number(totals.data?.counted ?? 0), data?.count)');
+    expect(readFileSync('src/lib/countText.ts', 'utf8')).toContain("(n === 1 ? 'transaction' : 'transactions')");
     expect(src).toMatch(/failed transactions/);
   });
   it('no longer says gift in the summary', () => {

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { countedLabel } from '../lib/countText';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { CreditCard, Plus, X } from 'lucide-react';
 import { Overlay } from './Pledges';
@@ -364,7 +365,7 @@ export function PagedDonations({ title, filter }: { title: string; filter?: { co
               <span>Fees <b>{totals.loading ? '…' : money(totals.data?.fees ?? 0)}</b></span>
               <span>Net <b>{totals.loading ? '…' : money(totals.data?.net ?? 0)}</b></span>
               {totals.loading && <span className="muted small">Updating…</span>}
-              <span>{totals.loading ? '…' : Number(totals.data?.counted ?? 0).toLocaleString()} transaction{Number(totals.data?.counted) === 1 ? '' : 's'}{Number(totals.data?.counted) ? <> · avg <b>{money(Number(totals.data?.gross ?? 0) / Number(totals.data?.counted))}</b></> : null}</span>
+              <span>{totals.loading ? '…' : countedLabel(Number(totals.data?.counted ?? 0), data?.count)}{Number(totals.data?.counted) ? <> · avg <b>{money(Number(totals.data?.gross ?? 0) / Number(totals.data?.counted))}</b></> : null}</span>
               {totals.data?.raisedView && (
                 <span className="muted small" title="The same rule as the dashboard and campaign balances">
                   Raised counts successful transactions (a batch deposit at what's been funded so far), and leaves out voided, refunded, failed and to-collect ones
