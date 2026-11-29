@@ -29,4 +29,18 @@ describe('totals agree between screens', () => {
       where (created_at at time zone $1)::date >= date_trunc('month', (now() at time zone $1))::date`, [tz]);
     expect(Number(raised)).toBeCloseTo(Number(s.periods.month.raised), 2);
   });
+
+  // Item 2: on the Campaigns list a parent's Balance includes its teams; the list now shows the with-teams figures
+  // next to it (combined_*), so Balance = Raised − Fees − Expenses on every row that isn't a team.
+  it("every campaign's balance is its with-teams raised less fees and expenses", async () => {
+    await db.query(`insert into public.campaigns (org_id, id, internal_name, status, parent_campaign_id, balance_mode) values ($1, '1003T', 'Sample Team', 'active', '1003', 'shared')`, [OIZER]);
+    await add(db, 'rv-team', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 150, 1.5, 'Cash'`, '1003T');
+    const list = await q(db, `select id, balance_mode, raised, fees, expenses, balance, combined_raised, combined_fees, combined_expenses from public.campaign_summary`);
+    const parent = list.find(r => r.id === '1003')!;
+    expect(Number(parent.combined_raised) - Number(parent.raised)).toBe(150);
+    expect(Number(parent.combined_fees) - Number(parent.fees)).toBeCloseTo(1.5, 2);
+    for (const r of list.filter(r => r.balance_mode !== 'shared'))
+      expect(Number(r.balance), r.id).toBeCloseTo(Number(r.combined_raised) - Number(r.combined_fees) - Number(r.combined_expenses), 2);
+    expect(Number(list.find(r => r.id === '1003T')!.balance)).toBe(0);   // a team shows "Shared (in parent)"
+  });
 });

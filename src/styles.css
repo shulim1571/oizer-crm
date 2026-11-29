@@ -414,6 +414,8 @@ table.grid { border-collapse: separate; border-spacing: 0; width: 100%; }
 .grid td:first-child { color: var(--text); font-weight: var(--fw-semibold); }
 .grid tbody tr:last-child td { border-bottom: 0; }
 .grid .right { text-align: right; font-variant-numeric: tabular-nums lining-nums; }
+/* Campaigns list: a parent's figure that includes its teams says so under the amount (Moshe's site review). */
+.with-teams { display: block; font-size: 11px; line-height: 16px; color: var(--text-muted); }
 .grid tr.clickable { cursor: pointer; }
 .grid .chev { width: 32px; color: var(--text-muted); padding-right: 8px; }
 .grid tr.clickable:hover .chev { color: var(--text); }

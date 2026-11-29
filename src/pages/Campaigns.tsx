@@ -16,6 +16,7 @@ import { newCampaignFields } from '../lib/schemas';
 import { TemplateStep } from './Templates';
 import CampaignName from '../components/CampaignName';
 import { paymentUrl } from './Outreach';
+import { hasTeams, listFeePercent, listMoney, type ListMoney } from '../lib/campaignMoney';
 
 export const campaignColumns: Column[] = [
   {
@@ -27,10 +28,11 @@ export const campaignColumns: Column[] = [
     key: 'manager_name', label: 'Primary Fundraiser', width: 140,
     render: r => r.manager_id && <AdminLink to={`/managers/${encodeURIComponent(r.manager_id)}`}>{r.manager_name}</AdminLink>,
   },
-  { key: 'raised', label: 'Raised', render: r => money(r.raised), align: 'right' },
-  { key: 'fees', label: 'Fees', render: r => money(r.fees), align: 'right' },
-  { key: 'fee_percent', label: 'Fee %', optional: true, render: r => pct(r.fee_percent), align: 'right' },
-  { key: 'expenses', label: 'Expenses', render: r => money(r.expenses), align: 'right' },
+  // With teams where the balance includes them, so the row adds up (src/lib/campaignMoney.ts).
+  { key: 'raised', label: 'Raised', value: r => listMoney(r, 'raised'), render: r => <WithTeams r={r} k="raised" />, align: 'right' },
+  { key: 'fees', label: 'Fees', value: r => listMoney(r, 'fees'), render: r => <WithTeams r={r} k="fees" />, align: 'right' },
+  { key: 'fee_percent', label: 'Fee %', optional: true, value: r => listFeePercent(r), render: r => pct(listFeePercent(r)), align: 'right' },
+  { key: 'expenses', label: 'Expenses', value: r => listMoney(r, 'expenses'), render: r => <WithTeams r={r} k="expenses" />, align: 'right' },
   // A team's money is in its parent's balance (readiness #38): say where, rather than $0.00.
   { key: 'balance', label: 'Balance', render: r => (r.balance_mode === 'shared'
       ? <span className="muted">Shared (in parent #{r.parent_campaign_id})</span>
@@ -38,6 +40,11 @@ export const campaignColumns: Column[] = [
   { key: 'pending_balance', label: 'Pending', render: r => money(r.pending_balance), align: 'right' },
   { key: 'parent_campaign_id', label: 'Under', optional: true, render: r => r.parent_campaign_id && <span className="id-tag">{r.parent_campaign_id}</span> },
 ];
+
+function WithTeams({ r, k }: { r: Row; k: ListMoney }) {
+  if (!hasTeams(r)) return <>{money(r[k])}</>;
+  return <span title={`Includes its teams. This campaign alone: ${money(r[k])}`}>{money(listMoney(r, k))}<span className="with-teams">with teams</span></span>;
+}
 
 export const STATUS_LABEL: Record<string, string> = { draft: 'Draft', active: 'Active', archived: 'Archived', closed: 'Closed' };
 

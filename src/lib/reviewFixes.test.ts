@@ -12,4 +12,16 @@ describe("Moshe's site review fixes", () => {
     expect(r).toContain('const bounds = (from: string, to: string) => [orgDayStart(from), orgDayStart(shiftDay(to, 1))];');
     expect(r).not.toContain('localToday');
   });
+
+  it('Campaigns list shows with-teams raised, fees and expenses where the balance includes teams', async () => {
+    const { hasTeams, listMoney } = await import('./campaignMoney');
+    const parent = { balance_mode: 'normal', raised: 1995, fees: 0.93, expenses: 111, combined_raised: 2147, combined_fees: 2.44, combined_expenses: 111, balance: 2033.56 };
+    expect(hasTeams(parent)).toBe(true);
+    expect(listMoney(parent, 'raised') - listMoney(parent, 'fees') - listMoney(parent, 'expenses')).toBeCloseTo(parent.balance, 2);
+    const plain = { balance_mode: 'normal', raised: 500, fees: 5, expenses: 0, combined_raised: 500, combined_fees: 5, combined_expenses: 0 };
+    expect(hasTeams(plain)).toBe(false);
+    expect(listMoney(plain, 'raised')).toBe(500);
+    expect(hasTeams({ ...parent, balance_mode: 'shared' })).toBe(false);   // a team keeps its own figures
+  });
 });
+
