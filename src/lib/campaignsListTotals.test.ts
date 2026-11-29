@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 describe('Campaigns list', () => {
   const c = readFileSync('src/pages/Campaigns.tsx', 'utf8');
   it('shows fees, and the totals add up to the balance', () => {
-    expect(c).toContain("{ key: 'fees', label: 'Fees', render: r => money(r.fees), align: 'right' },");
+    // With teams where the balance includes them (Moshe's site review, 2026-11-29: src/lib/campaignMoney.ts).
+    expect(c).toContain("{ key: 'fees', label: 'Fees', value: r => listMoney(r, 'fees'), render: r => <WithTeams r={r} k=\"fees\" />, align: 'right' },");
     expect(c).toContain('<Kpi label="Fees" value={money(fees)}');
     expect(c).toContain('sub={`= raised − fees − expenses');
   });
