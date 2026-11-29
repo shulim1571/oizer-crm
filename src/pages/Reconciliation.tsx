@@ -316,7 +316,7 @@ function MatchedDialog({ account, onClose, onChanged }: { account: string; onClo
   };
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Matched (latest 200)</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Matched (latest 200)</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       {error && <div className="error">{error}</div>}
       <div className="table-wrap dialog-table"><table className="grid">
         <thead><tr><th className="nosort">Bank</th><th className="nosort">Books</th><th className="nosort right">Difference</th><th className="nosort">By</th><th className="nosort" /></tr></thead>
@@ -460,7 +460,7 @@ function ImportDialog({ account, file, name, onClose, onDone }: { account: strin
 
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Bring in {name}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Bring in {name}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <p className="muted small">Check which column is which. Money coming in should show as positive.</p>
       <div className="fields">
         {column('Date', 'date', false)}
@@ -510,7 +510,7 @@ function AddLineDialog({ account, onClose, onDone }: { account: string; onClose:
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Type a bank line</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Type a bank line</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <div className="fields">
         <label className="field"><span>Date</span><input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
         <label className="field"><span>Money</span><select value={direction} onChange={e => setDirection(e.target.value as 'in' | 'out')}><option value="in">In (deposit)</option><option value="out">Out (withdrawal)</option></select></label>
@@ -602,7 +602,7 @@ function BankTransferDialog({ accounts, start, onClose, onDone }: { accounts: Ro
   );
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Transfer between bank accounts</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Transfer between bank accounts</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <p className="muted small">Record money the bank moved between the organization's own accounts. Campaign balances don't change.</p>
       <div className="fields">
         {pick(from, setFrom, 'From')}{pick(to, setTo, 'To')}

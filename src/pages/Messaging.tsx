@@ -82,7 +82,7 @@ export function SendDocumentDialog({ kind, recordId, donorId, campaignId, title,
 
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Send {kind === 'receipt' ? 'receipt' : 'statement'} {title}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Send {kind === 'receipt' ? 'receipt' : 'statement'} {title}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       {sent ? (
         <>
           {sent.map(m => (
@@ -154,7 +154,7 @@ function MessageDialog({ message: m, onClose, onChanged }: { message: Row; onClo
   return (
     <Overlay onClose={onClose}>
       <div className="form-head"><h2>{channelLabel(m.channel)} to {m.to_name ?? m.to_address} <MessagePill status={m.status} /></h2>
-        <button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+        <button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <dl className="record-facts">
         <dt>To</dt><dd>{m.to_address}</dd>
         <dt>What</dt><dd>{kindLabel(m.kind)}{m.donor_id && <> · <Link to={`/donors/${encodeURIComponent(m.donor_id)}`}>donor</Link></>}</dd>

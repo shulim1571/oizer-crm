@@ -66,7 +66,7 @@ function RequestReceiptDialog({ row, onClose }: { row: Row; onClose: () => void 
   return (
     <Overlay onClose={onClose}>
       <form className="record-form" onSubmit={send}>
-        <div className="form-head"><h2>Donation {row.id}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+        <div className="form-head"><h2>Donation {row.id}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
         <dl className="record-facts">
           <dt>Amount</dt><dd>{money(row.amount)}</dd>
           <dt>Donor</dt><dd>{row.donors?.display_name || row.donor_name || row.name || '—'}</dd>

@@ -211,7 +211,7 @@ export function CampaignReportDialog({ campaign, onClose }: { campaign: Row; onC
 
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Campaign report</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Campaign report</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <div className="filter-bar">
         <label className="inline-check"><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> All time</label>
         {!all && <RangePicker range={range} setRange={setRange} from={from} setFrom={setFrom} to={to} setTo={setTo} />}
@@ -285,7 +285,7 @@ export function DonorListDialog({ campaign, onClose }: { campaign: Row; onClose:
   const name = `campaign-${campaign.id}-donors`;
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Donor list</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Donor list</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <div className="filter-bar">
         <select aria-label="Sort" value={sort} onChange={e => setSort(e.target.value as typeof sort)}>
           <option value="total">Most given first</option><option value="name">By name</option><option value="last">Latest donation first</option>

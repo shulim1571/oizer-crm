@@ -267,7 +267,7 @@ export default function Layout() {
                 <div className="me-email" title={email}>{email}</div>
                 <div className="me-role">{inPlatformSession ? 'Platform Owner' : ROLE_LABEL[role ?? ''] ?? (isPlatformOwner ? 'Platform Owner' : '')}</div>
               </div>
-              <button className="icon-btn" title="Sign out" onClick={signOut}><LogOut size={20} /></button>
+              <button className="icon-btn" title="Sign out" onClick={signOut} aria-label="Sign out"><LogOut size={20} /></button>
             </div>
           </div>
         </nav>
@@ -316,11 +316,11 @@ export default function Layout() {
           {canWork && <button className="btn small header-new-donation" onClick={() => nav('/donations/new')}><PlusCircle size={16} /> New donation</button>}
           {canWork && (
             <button className="icon-btn outlined bell" title={`${unread} unread message${unread === 1 ? '' : 's'}${isAdmin ? `, ${taskCount} on the Task Sheet` : ''}`}
-              onClick={() => nav(isAdmin && !unread && taskCount ? '/task-sheet' : '/inbox')}>
+              onClick={() => nav(isAdmin && !unread && taskCount ? '/task-sheet' : '/inbox')} aria-label={`${unread} unread message${unread === 1 ? '' : 's'}${isAdmin ? `, ${taskCount} on the Task Sheet` : ''}`}>
               <Bell size={16} />{unread + (isAdmin ? taskCount : 0) > 0 && <span className="nav-count">{unread + (isAdmin ? taskCount : 0)}</span>}
             </button>
           )}
-          <button className="icon-btn outlined" title="Refresh data" onClick={() => setTick(t => t + 1)}><RefreshCw size={16} /></button>
+          <button className="icon-btn outlined" title="Refresh data" onClick={() => setTick(t => t + 1)} aria-label="Refresh data"><RefreshCw size={16} /></button>
           <HelpAssistant />
         </header>
 

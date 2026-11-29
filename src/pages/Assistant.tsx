@@ -135,7 +135,7 @@ export function HelpAssistant() {
       {open && (
         <div className="help-panel" role="dialog" aria-label="Help assistant">
           <div className="help-head"><b><Sparkles size={16} /> Help</b><span className="muted small">{left} question{left === 1 ? '' : 's'} left today</span>
-            <button type="button" className="icon-btn" title="Close" onClick={() => setOpen(false)}><X size={16} /></button></div>
+            <button type="button" className="icon-btn" title="Close" onClick={() => setOpen(false)} aria-label="Close"><X size={16} /></button></div>
           <div className="help-body">
             {turns.length === 0 && <p className="muted small">Ask how to do something in Oizer, like “How do I print a check?” or “Where do I set a campaign’s PIN?”. The assistant can’t see your records. Answers can be wrong; check with the office if unsure.</p>}
             {turns.map((t, i) => <div key={i} className={`help-msg ${t.role}`}>{t.role === 'assistant' ? <Answer text={t.content} /> : t.content}</div>)}

@@ -100,7 +100,7 @@ export function ShareDialog({ campaign, onClose }: { campaign: Row; onClose: () 
 
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Share {name}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Share {name}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       {!link ? (
         <p>This campaign has no payment link yet. An admin can add it in the campaign's details under Payment Link; the portal's own payment pages arrive later.</p>
       ) : (
@@ -342,7 +342,7 @@ export function OutreachPage() {
             <tbody>{recipients.map(r => (
               <tr key={r.key} className={(channel !== 'sms' && !r.email) && (channel !== 'email' && !r.phone) || (channel === 'email' && !r.email) || (channel === 'sms' && !r.phone) ? 'muted' : ''}>
                 <td>{r.name}{r.kind === 'fundraiser' && <> <Pill>Fundraiser</Pill></>}</td><td>{r.email ?? '—'}</td><td>{r.phone ? formatPhone(r.phone) : '—'}</td><td>{r.campaign_name ?? ''}</td>
-                <td><button type="button" className="icon-btn" title="Remove" onClick={() => setRecipients(x => x.filter(y => y.key !== r.key))}><X size={16} /></button></td>
+                <td><button type="button" className="icon-btn" title="Remove" onClick={() => setRecipients(x => x.filter(y => y.key !== r.key))} aria-label="Remove"><X size={16} /></button></td>
               </tr>
             ))}</tbody>
           </table></div>
@@ -425,7 +425,7 @@ function OutreachDialog({ send: s, onClose, onChanged }: { send: Row; onClose: (
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>{s.subject ?? 'Text message'} <Pill>{sendStatus(s)}</Pill></h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>{s.subject ?? 'Text message'} <Pill>{sendStatus(s)}</Pill></h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <dl className="record-facts">
         <dt>Sent by</dt><dd>{s.created_by} · {dateTime(s.created_at)}</dd>
         <dt>Send time</dt><dd>{dateTime(s.send_after)}</dd>
@@ -495,7 +495,7 @@ function TemplateDialog({ template: t, onClose, onSaved }: { template: Row; onCl
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>{t.id ? t.name : 'New template'}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>{t.id ? t.name : 'New template'}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <div className="fields">
         <label className="field wide"><span>Name</span><input value={name} onChange={e => setName(e.target.value)} /></label>
         <label className="field wide"><span>Email subject</span><input value={subject} onChange={e => setSubject(e.target.value)} /></label>

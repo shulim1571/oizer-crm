@@ -84,7 +84,7 @@ export function RequestPayoutDialog({ campaignId, onClose, onSaved }: { campaign
 
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Request a payout</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Request a payout</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <label className="field"><span>Campaign *</span>
         <SearchSelect value={campaign} options={campaigns} onChange={setCampaign} placeholder="Which campaign it's from…" required />
       </label>
@@ -329,7 +329,7 @@ export function PayoutRequestsPage() {
       {asking && <RequestPayoutDialog onClose={() => setAsking(false)} onSaved={() => { setAsking(false); refresh(); }} />}
       {open && (
         <Overlay onClose={() => setOpen(null)}>
-          <div className="form-head"><h2>Payout request <RequestPill status={open.status} /></h2><button type="button" className="icon-btn" title="Close" onClick={() => setOpen(null)}><X size={20} /></button></div>
+          <div className="form-head"><h2>Payout request <RequestPill status={open.status} /></h2><button type="button" className="icon-btn" title="Close" onClick={() => setOpen(null)} aria-label="Close"><X size={20} /></button></div>
           <p className="muted small">{open.campaigns?.internal_name} - {open.campaign_id} · from {open.requested_by} · {dateTime(open.created_at)}</p>
           {open.status === 'pending'
             ? <ApprovePayout requestId={open.id} onAct={async (call, action, note) => {
@@ -390,7 +390,7 @@ function MethodDialog({ row, onClose, onSaved }: { row: Row; onClose: () => void
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>{row.id ? 'Edit payout method' : 'New payout method'}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>{row.id ? 'Edit payout method' : 'New payout method'}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <label className="field"><span>Name *</span><input value={name} onChange={e => setName(e.target.value)} placeholder="Like Crypto or Money Order" /></label>
       <label className="field"><span>Description</span><input value={description} onChange={e => setDescription(e.target.value)} /></label>
       <label className="field"><span>Notes for admins</span><textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} /></label>

@@ -218,7 +218,7 @@ export default function RecordForm(p: Props) {
     <form className="record-form" onSubmit={submit}>
       <div className="form-head">
         <h2>{p.title}</h2>
-        {!p.inline && <button type="button" className="icon-btn" onClick={p.onClose}><X size={20} /></button>}
+        {!p.inline && <button type="button" className="icon-btn" title="Close" aria-label="Close" onClick={p.onClose}><X size={20} /></button>}
       </div>
       {p.description && <p className="muted small form-desc">{p.description}</p>}
       {donationEdit && processed && <p className="muted small">This payment went through the card processor, so its status, amount, method, fee and time can't be edited here. Use Refund or Void at Sola, or Retry for a failed charge.</p>}

@@ -209,7 +209,7 @@ export function DataImportPage() {
 export function ContactImportDialog({ campaignId, onClose }: { campaignId: string; onClose: () => void }) {
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Import a contact list</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Import a contact list</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <p className="muted small">Adds possible donors to campaign {campaignId}'s list, ready for outreach and tasks. No donations are created.
         Anyone already on file with the same phone or email is linked as they are; nothing on their profile is changed, and any differences go to the office to review.</p>
       <Importer kind="contacts" campaign={campaignId} onDone={() => {}} />

@@ -180,8 +180,8 @@ export default function TableCustomize({ columns, visibleKeys, saved, onClose }:
             <button className="link" onClick={() => saved.apply(v)}>{v.name}</button>
             <span className="spacer" />
             <button className={`icon-btn ${v.is_default ? 'default-view' : ''}`} title={v.is_default ? 'Opens by default. Click to stop.' : 'Open this view by default'}
-                    onClick={() => saved.setDefault(v, !v.is_default)}><Star size={16} /></button>
-            <button className="icon-btn" title="Delete view" onClick={() => saved.remove(v)}><Trash2 size={16} /></button>
+                    onClick={() => saved.setDefault(v, !v.is_default)} aria-label={v.is_default ? 'Opens by default. Click to stop.' : 'Open this view by default'}><Star size={16} /></button>
+            <button className="icon-btn" title="Delete view" onClick={() => saved.remove(v)} aria-label="Delete view"><Trash2 size={16} /></button>
           </li>
         ))}
       </ul>
@@ -212,8 +212,8 @@ export default function TableCustomize({ columns, visibleKeys, saved, onClose }:
               <input type="checkbox" checked disabled={visibleKeys.length === 1} onChange={() => setColumns(visibleKeys.filter(x => x !== k))} /> {byKey.get(k)?.label}
             </label>
             <span className="spacer" />
-            <button className="icon-btn" title="Move up" disabled={i === 0} onClick={() => move(k, i - 1)}><ArrowUp size={16} /></button>
-            <button className="icon-btn" title="Move down" disabled={i === visibleKeys.length - 1} onClick={() => move(k, i + 1)}><ArrowDown size={16} /></button>
+            <button className="icon-btn" title="Move up" disabled={i === 0} onClick={() => move(k, i - 1)} aria-label="Move up"><ArrowUp size={16} /></button>
+            <button className="icon-btn" title="Move down" disabled={i === visibleKeys.length - 1} onClick={() => move(k, i + 1)} aria-label="Move down"><ArrowDown size={16} /></button>
           </li>
         ))}
         {hidden.map(c => (

@@ -33,7 +33,7 @@ function DetailHead({ title, sub, initial, onEdit }: { title: string; sub?: Reac
   const nav = useNavigate();
   return (
     <div className="detail-head">
-      <button className="icon-btn outlined" onClick={() => nav(-1)} title="Back"><ArrowLeft size={20} /></button>
+      <button className="icon-btn outlined" onClick={() => nav(-1)} title="Back" aria-label="Back"><ArrowLeft size={20} /></button>
       <div className="hero-avatar">{initial}</div>
       <div>
         <h1>{title}</h1>

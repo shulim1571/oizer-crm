@@ -260,7 +260,7 @@ export default function CampaignDetail() {
     <div className="detail">
       {arrivedNotice && <div className="notice">{arrivedNotice}</div>}
       <div className="detail-head">
-        <button className="icon-btn outlined" onClick={() => nav(-1)} title="Back"><ArrowLeft size={20} /></button>
+        <button className="icon-btn outlined" onClick={() => nav(-1)} title="Back" aria-label="Back"><ArrowLeft size={20} /></button>
         <div className="hero-avatar">{(c.internal_name || c.campaign_name || '#')[0]}</div>
         <div>
           <h1>

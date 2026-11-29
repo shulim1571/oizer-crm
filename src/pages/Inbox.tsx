@@ -174,7 +174,7 @@ function Conversation({ threadId, thread, onChanged }: { threadId: string; threa
   return (
     <div className="conversation">
       <div className="conversation-head">
-        <button type="button" className="icon-btn back-btn" title="Back" onClick={() => nav('/inbox')}><ArrowLeft size={20} /></button>
+        <button type="button" className="icon-btn back-btn" title="Back" onClick={() => nav('/inbox')} aria-label="Back"><ArrowLeft size={20} /></button>
         <b>{thread?.title ?? 'Conversation'}</b>
         {thread?.kind === 'group' && <Pill tone="blue">Group</Pill>}
         <div className="spacer" />
@@ -226,7 +226,7 @@ function VoicePlayer({ messageId, seconds, downloadable }: { messageId: string; 
   const len = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   return url ? (
     <div className="voice"><audio src={url} controls autoPlay />
-      {downloadable && <a className="icon-btn" href={url} download={`voice-${messageId}.${mime.includes('mp4') ? 'm4a' : 'webm'}`} title="Download"><Download size={16} /></a>}</div>
+      {downloadable && <a className="icon-btn" href={url} download={`voice-${messageId}.${mime.includes('mp4') ? 'm4a' : 'webm'}`} title="Download" aria-label="Download voice message"><Download size={16} /></a>}</div>
   ) : <button type="button" className="btn voice" onClick={fetchIt}><Play size={16} /> Voice message · {len}</button>;
 }
 
@@ -322,7 +322,7 @@ function PickDialog({ title, label, note, load, onPick, onClose }: { title: stri
   useEffect(() => { void load().then(setOptions); }, [load]);
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>{title}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>{title}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <label className="field"><span>{label}</span><SearchSelect value={value} options={options} onChange={setValue} /></label>
       {note && <p className="muted small">{note}</p>}
       {error && <div className="error">{error}</div>}
@@ -351,7 +351,7 @@ function BroadcastDialog({ onClose, onSent }: { onClose: () => void; onSent: () 
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Broadcast</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Broadcast</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <label className="field"><span>Send to</span>
         <select value={audience} onChange={e => setAudience(e.target.value as typeof audience)}>
           <option value="all">All fundraisers</option><option value="primary">Primary fundraisers only</option><option value="chosen">Fundraisers I choose</option>
@@ -397,7 +397,7 @@ function AnnouncementDialog({ current, onClose, onDone }: { current: Row | null;
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Pinned announcement</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Pinned announcement</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <label className="field wide"><span>Announcement</span><textarea rows={4} value={body} onChange={e => setBody(e.target.value)} placeholder="New payout process starting Monday" /></label>
       <p className="muted small">Shown at the top of every fundraiser's messages until you change or remove it. They can't dismiss it.</p>
       {error && <div className="error">{error}</div>}
@@ -429,10 +429,10 @@ function QuickRepliesDialog({ onClose }: { onClose: () => void }) {
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2>Quick replies</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>Quick replies</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <p className="muted small">Ready-made replies every admin can pick in a conversation. Only the Super Admin can change them.</p>
       <ul className="plain-list">{list.map(r => (
-        <li key={r.id}>{r.body}{isSuperAdmin && <button type="button" className="icon-btn" title="Remove" onClick={() => remove(r.id)}><Trash2 size={16} /></button>}</li>
+        <li key={r.id}>{r.body}{isSuperAdmin && <button type="button" className="icon-btn" title="Remove" onClick={() => remove(r.id)} aria-label="Remove"><Trash2 size={16} /></button>}</li>
       ))}</ul>
       <div className="fields"><label className="field wide"><span>Add a reply</span><input value={text} onChange={e => setText(e.target.value)} /></label></div>
       {error && <div className="error">{error}</div>}

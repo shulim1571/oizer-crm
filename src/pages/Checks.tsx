@@ -367,7 +367,7 @@ function PrintCheckDialog({ payout, emailFirst = false, onClose, onIssued, onEma
     // Laid out to breathe at any width (Moshe Henig, 2026-11-13: the window looked cramped and button labels wrapped).
     <Overlay onClose={onClose} size="medium">
       <div className="check-dialog">
-      <div className="form-head"><h2>{emailFirst ? "Email a check to the fundraiser" : "Print a check"}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2>{emailFirst ? "Email a check to the fundraiser" : "Print a check"}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <div className="check-summary">
         <div><span className="muted small">Pay to</span><b>{payout.payee || <span className="error">Choose a payee on the payout first</span>}</b></div>
         <div className="check-amount"><span className="muted small">Amount</span><b>{money(payout.amount)}</b></div>

@@ -325,7 +325,7 @@ export function DonorDetail() {
   return (
     <div className="detail">
       <div className="detail-head">
-        <button className="icon-btn outlined" onClick={() => nav(-1)} title="Back"><ArrowLeft size={20} /></button>
+        <button className="icon-btn outlined" onClick={() => nav(-1)} title="Back" aria-label="Back"><ArrowLeft size={20} /></button>
         <div className="hero-avatar">{(d.display_name || '?')[0]}</div>
         <div>
           <h1>{d.english_title ? `${d.english_title} ` : ''}{d.display_name}</h1>

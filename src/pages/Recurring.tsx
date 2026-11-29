@@ -62,7 +62,7 @@ export function SaveCardDialog({ donorId, onClose, onSaved }: { donorId: string;
   }
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2><CreditCard size={20} /> Save a card or account</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2><CreditCard size={20} /> Save a card or account</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       {!cfg?.ifields_key ? <p>Card payments aren't set up yet.</p> : (
         <>
           <p className="muted small">Saved with Sola for later payments and recurring donations. Nothing is charged now. A DAF card is saved by ticking "Save" on its first grant.</p>
@@ -115,7 +115,7 @@ export function SetupRecurringDialog({ donor, cards, cardId, onClose, onDone }: 
   const n = f.fixed ? Number(f.count) : 0;
   return (
     <Overlay onClose={onClose}>
-      <div className="form-head"><h2><Repeat size={20} /> Recurring donation for {donor.display_name}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+      <div className="form-head"><h2><Repeat size={20} /> Recurring donation for {donor.display_name}</h2><button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <div className="fields">
         <label className="field"><span>Campaign</span><SearchSelect value={f.campaign} options={campaigns} onChange={v => set('campaign', v)} required /></label>
         <label className="field"><span>Card</span>
@@ -184,7 +184,7 @@ export function RecurringDialog({ id, onClose, onChanged }: { id: string; onClos
   return (
     <Overlay onClose={onClose}>
       <div className="form-head"><h2><Repeat size={20} /> {r.donor_name} · {money(r.amount)} {freqLabel(r.frequency).toLowerCase()} <RecurringPill r={r} /></h2>
-        <button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+        <button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       <dl className="record-facts">
         <dt>Donor</dt><dd><Link to={`/donors/${encodeURIComponent(r.donor_id)}`}>{r.donor_name}</Link></dd>
         <dt>Campaign</dt><dd><Link to={`/campaigns/${encodeURIComponent(r.campaign_id)}`}>{r.campaign_label}</Link></dd>

@@ -272,7 +272,7 @@ export function CardChargeDialog({ campaignId, donorId, cardId, amount: startAmo
   return (
     <Overlay onClose={onClose}>
       <div className="form-head"><h2><CreditCard size={20} /> {title ?? 'Take a payment'} {cfg?.sandbox && <Pill tone="amber">Sandbox</Pill>}</h2>
-        <button type="button" className="icon-btn" title="Close" onClick={onClose}><X size={20} /></button></div>
+        <button type="button" className="icon-btn" title="Close" onClick={onClose} aria-label="Close"><X size={20} /></button></div>
       {config.loading ? null : !cfg?.ifields_key || !cfg.api_key_set ? (
         fundraiser ? <p>Card payments aren't set up yet. Ask the office to set them up.</p>
           : <p>Card payments aren't set up yet. The Super Admin adds this organization's Sola keys under <Link to="/payments-settings">Settings → Payments</Link>.</p>
@@ -483,7 +483,7 @@ export function SavedCards({ donor }: { donor: Row }) {
               {powering.length > 0 && <> · <Pill tone="blue">Pays a recurring donation</Pill></>}</span>
               <span><button type="button" className="link" onClick={() => setCharging(k.id)}>Charge</button>
                 <button type="button" className="link" onClick={() => setSettingUp(k.id)}>Recurring</button>
-                <button type="button" className="icon-btn" title="Delete" onClick={() => remove(k)}><Trash2 size={16} /></button></span></li>
+                <button type="button" className="icon-btn" title="Delete" onClick={() => remove(k)} aria-label="Delete"><Trash2 size={16} /></button></span></li>
           );
         })}</ul>
       )}
