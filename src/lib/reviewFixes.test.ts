@@ -109,5 +109,9 @@ describe("Moshe's site review fixes", () => {
     expect(p).not.toContain('p_over_balance');
     expect(read('src/lib/schemas.ts')).not.toContain('over_balance_ok');
   });
+
+  it('Reports by source can filter the new Recurring category', () => {
+    expect(read('src/pages/Reports.tsx')).toContain("const CATEGORIES = ['Online', 'Phone', 'Donary Machines', 'Recurring', 'DAF', 'Manual', 'Imported', 'Other'];");
+  });
 });
 

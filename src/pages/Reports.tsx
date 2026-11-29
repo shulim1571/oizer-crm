@@ -48,7 +48,8 @@ function RangePicker({ range, setRange, from, setFrom, to, setTo }: { range: Ran
 // ---------------------------------------------------------------------------
 // Transaction reporting by source
 // ---------------------------------------------------------------------------
-const CATEGORIES = ['Online', 'Phone', 'Donary Machines', 'DAF', 'Manual', 'Imported', 'Other'];
+// Recurring: imported history's Scheduler charges (Moshe's site review, item 10).
+const CATEGORIES = ['Online', 'Phone', 'Donary Machines', 'Recurring', 'DAF', 'Manual', 'Imported', 'Other'];
 
 export function SourceReportPage() {
   const [range, setRange] = useState<Range>('month');

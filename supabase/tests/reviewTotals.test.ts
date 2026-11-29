@@ -90,5 +90,22 @@ describe('totals agree between screens', () => {
     // The gifts keep the method they were recorded with.
     expect((await q(db, `select payment_method from public.donations where id = 'rv-m2'`))[0].payment_method).toBe('samplepay');
   });
+
+  // Item 10: sources that landed in Other go where they belong, for display.
+  it('shows unregistered machine sources, device keys, Cartis and Scheduler where they belong', async () => {
+    await db.query(`insert into public.sources (org_id, id, name) values ($1, 'SRC-M6', 'Sample #6'), ($1, 'SRC-CART', 'Cartis'), ($1, 'SRC-SCHED', 'Scheduler'), ($1, 'SRC-WEB', 'Sample Website'), ($1, 'DP_12948', 'DP_12948')`, [OIZER]);
+    const g = (id: string, source: string) => add(db, id, 'type, status, amount, fee, payment_method, source', `'Payment', 'completed', 10, 0, 'Credit Card', '${source}'`);
+    await g('rv-s1', 'SRC-M6'); await g('rv-s2', 'DP_12948'); await g('rv-s3', 'SRC-CART'); await g('rv-s4', 'SRC-SCHED'); await g('rv-s5', 'SRC-WEB');
+    const lines = await q(db, `select id, source, source_tag, source_category from public.source_lines where id like 'rv-s%' order by id`);
+    expect(lines.map(l => [l.source_tag, l.source_category])).toEqual([
+      ['Donary — Machine 6', 'Donary Machines'],
+      ['Donary — DP_12948 (not set up as a machine)', 'Donary Machines'],
+      ['Elevon (Cartis)', 'Online'],
+      ['Recurring (Scheduler)', 'Recurring'],
+      ['Sample Website', 'Other'],          // anything else stays as it was
+    ]);
+    // The gifts keep their source.
+    expect(lines.map(l => l.source)).toEqual(['SRC-M6', 'DP_12948', 'SRC-CART', 'SRC-SCHED', 'SRC-WEB']);
+  });
 });
 
