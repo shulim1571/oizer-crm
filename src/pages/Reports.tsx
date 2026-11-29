@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Printer, X } from 'lucide-react';
 import DataTable, { type Column } from '../components/DataTable';
 import { useAuth } from '../lib/auth';
-import { dateTime, download, localToday, money, toCsv } from '../lib/format';
+import { addDays, dateTime, download, money, orgDayStart, orgToday, toCsv } from '../lib/format';
 import { printReport, type ReportColumn } from '../lib/printReport';
 import { XLSX_TYPE, downloadBytes, sheetValue, toXlsx } from '../lib/sheets';
 import { fetchAll, supabase, type Row } from '../lib/supabase';
@@ -13,21 +13,22 @@ import { Overlay } from './Pledges';
 // Date ranges, as the spec lists them
 // ---------------------------------------------------------------------------
 type Range = 'today' | 'yesterday' | 'week' | 'month' | 'year' | 'custom';
-const shiftDay = (iso: string, n: number) => { const [y, m, d] = iso.split('-').map(Number); const t = new Date(y, m - 1, d + n); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+// Days are the organization's (as on the Dashboard), not this computer's (Moshe's site review, Shulim 2026-11-29).
+const shiftDay = addDays;
 function rangeOf(r: Range, from: string, to: string): [string, string] {
-  const today = localToday();
+  const today = orgToday();
   const [y, m, d] = today.split('-').map(Number);
   switch (r) {
     case 'today': return [today, today];
     case 'yesterday': return [shiftDay(today, -1), shiftDay(today, -1)];
-    case 'week': return [shiftDay(today, -new Date(y, m - 1, d).getDay()), today];
+    case 'week': return [shiftDay(today, -new Date(Date.UTC(y, m - 1, d)).getUTCDay()), today];
     case 'month': return [today.slice(0, 8) + '01', today];
     case 'year': return [today.slice(0, 5) + '01-01', today];
     default: return [from, to];
   }
 }
-/** Start and end of the days on this computer, which is where the office is. */
-const bounds = (from: string, to: string) => [new Date(`${from}T00:00:00`).toISOString(), new Date(`${shiftDay(to, 1)}T00:00:00`).toISOString()];
+/** Start of the first day and of the day after the last, in the organization's time zone. */
+const bounds = (from: string, to: string) => [orgDayStart(from), orgDayStart(shiftDay(to, 1))];
 
 function RangePicker({ range, setRange, from, setFrom, to, setTo }: { range: Range; setRange: (r: Range) => void; from: string; setFrom: (s: string) => void; to: string; setTo: (s: string) => void }) {
   return (
@@ -51,8 +52,8 @@ const CATEGORIES = ['Online', 'Phone', 'Donary Machines', 'DAF', 'Manual', 'Impo
 
 export function SourceReportPage() {
   const [range, setRange] = useState<Range>('month');
-  const [from, setFrom] = useState(localToday().slice(0, 8) + '01');
-  const [to, setTo] = useState(localToday());
+  const [from, setFrom] = useState(orgToday().slice(0, 8) + '01');
+  const [to, setTo] = useState(orgToday());
   const [category, setCategory] = useState('');
   const [campaign, setCampaign] = useState('');
   const [start, end] = rangeOf(range, from, to);
@@ -69,7 +70,8 @@ export function SourceReportPage() {
     const m = new Map<string, Row>();
     for (const l of lines) {
       const s = m.get(l.source_tag) ?? { id: l.source_tag, source_tag: l.source_tag, source_category: l.source_category, count: 0, gross: 0, fees: 0, net: 0 };
-      s.count += 1; s.gross += Number(l.amount); s.fees += Number(l.fee); s.net += Number(l.net);
+      // Raised, by the one rule the Dashboard uses (a Batch deposit at what's funded so far).
+      s.count += 1; s.gross += Number(l.raised ?? l.amount); s.fees += Number(l.fee); s.net += Number(l.net);
       m.set(l.source_tag, s);
     }
     return [...m.values()].sort((a, b) => b.gross - a.gross);
@@ -161,8 +163,8 @@ function exportRows(kind: 'csv' | 'xlsx', name: string, cols: ReportColumn[], ro
 
 export function CampaignReportDialog({ campaign, onClose }: { campaign: Row; onClose: () => void }) {
   const [range, setRange] = useState<Range>('year');
-  const [from, setFrom] = useState(localToday().slice(0, 5) + '01-01');
-  const [to, setTo] = useState(localToday());
+  const [from, setFrom] = useState(orgToday().slice(0, 5) + '01-01');
+  const [to, setTo] = useState(orgToday());
   const [all, setAll] = useState(true);
   const [subs, setSubs] = useState(Number(campaign.sub_count) > 0);
   const [cols, setCols] = useState<string[]>(['date', 'donor', 'amount', 'method', 'fee', 'net']);
