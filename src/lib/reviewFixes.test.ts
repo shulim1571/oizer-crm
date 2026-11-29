@@ -67,5 +67,10 @@ describe("Moshe's site review fixes", () => {
     expect(cal).toContain('<span className="short">{bookings.length}/{machines}{over ? \' !\' : \'\'}</span>');
     expect(cal).toContain("title={`${bookings.length} of ${machines} machines${over ? ' · Over Capacity' : ''}`}");
   });
+
+  it('Reports by source makes one line per source whatever its case', () => {
+    const r = read('src/pages/Reports.tsx');
+    expect(r).toContain("const key = String(l.source_tag ?? '').trim().toLowerCase();");
+  });
 });
 

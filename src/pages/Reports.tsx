@@ -67,14 +67,21 @@ export function SourceReportPage() {
   }, [start, end, campaign], { live: ['gifts'] });
   const lines = ((q.data as Row[]) ?? []).filter(l => !category || l.source_category === category);
   const bySource = useMemo(() => {
+    // One line per source whatever its case ("Manual — matbia" with "Manual — Matbia"), named the way most of its
+    // payments spell it (Moshe's site review, item 9).
     const m = new Map<string, Row>();
     for (const l of lines) {
-      const s = m.get(l.source_tag) ?? { id: l.source_tag, source_tag: l.source_tag, source_category: l.source_category, count: 0, gross: 0, fees: 0, net: 0 };
+      const key = String(l.source_tag ?? '').trim().toLowerCase();
+      const s = m.get(key) ?? { id: key, source_tag: l.source_tag, source_category: l.source_category, count: 0, gross: 0, fees: 0, net: 0, spellings: new Map<string, number>() };
       // Raised, by the one rule the Dashboard uses (a Batch deposit at what's funded so far).
       s.count += 1; s.gross += Number(l.raised ?? l.amount); s.fees += Number(l.fee); s.net += Number(l.net);
-      m.set(l.source_tag, s);
+      s.spellings.set(l.source_tag, (s.spellings.get(l.source_tag) ?? 0) + 1);
+      m.set(key, s);
     }
-    return [...m.values()].sort((a, b) => b.gross - a.gross);
+    return [...m.values()].map((s): Row => {
+      const { spellings, ...rest } = s;
+      return { ...rest, source_tag: [...(spellings as Map<string, number>)].sort((a, b) => b[1] - a[1])[0][0] };
+    }).sort((a, b) => b.gross - a.gross);
   }, [lines]);
   const total = bySource.reduce((t, s) => ({ gross: t.gross + s.gross, fees: t.fees + s.fees, net: t.net + s.net, count: t.count + s.count }), { gross: 0, fees: 0, net: 0, count: 0 });
   const period = start === end ? start : `${start} to ${end}`;

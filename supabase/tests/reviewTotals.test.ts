@@ -67,5 +67,28 @@ describe('totals agree between screens', () => {
     expect(after.find(r => r[0] === 'integrity:no_account')).toBeUndefined();
     expect(after).toContainEqual(['integrity:fee_out_of_range', true]);
   });
+
+  // Item 9: one method spelled two ways was two slices on the Dashboard chart and two lines in Reports.
+  it('groups payment methods whatever their case', async () => {
+    await db.query(`insert into public.payment_methods (org_id, name, fee_type, fee_percent, fee_flat) values ($1, 'Samplepay', 'percent_flat', 0, 0)`, [OIZER]);
+    await add(db, 'rv-m1', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 10, 0, 'Samplepay'`);
+    await add(db, 'rv-m2', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 20, 0, 'samplepay'`);
+    await add(db, 'rv-m3', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 30, 0, ' SAMPLEPAY '`);
+    await add(db, 'rv-u1', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 5, 0, 'Unlistedpay'`);
+    await add(db, 'rv-u2', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 6, 0, 'unlistedpay'`);
+    await add(db, 'rv-u3', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 7, 0, 'unlistedpay'`);
+    await add(db, 'rv-u4', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 8, 0, 'Unlistedpay Online'`);
+    const [{ s }] = await q(db, `select public.dashboard_stats(current_date - 1, current_date) as s`);
+    const methods = (s.methods as { name: string; total: number; count: number }[]).filter(m => /pay/i.test(m.name));
+    expect(methods.map(m => [m.name, Number(m.total), Number(m.count)]).sort()).toEqual([
+      ['Samplepay', 60, 3],             // the name on the methods list
+      ['Unlistedpay Online', 8, 1],     // a different name stays its own
+      ['unlistedpay', 18, 3],           // not on the list: the spelling most gifts use
+    ]);
+    const tags = await q(db, `select distinct source_tag from public.source_lines where id like 'rv-m%'`);
+    expect(tags.map(t => t.source_tag)).toEqual(['Manual — Samplepay']);
+    // The gifts keep the method they were recorded with.
+    expect((await q(db, `select payment_method from public.donations where id = 'rv-m2'`))[0].payment_method).toBe('samplepay');
+  });
 });
 
