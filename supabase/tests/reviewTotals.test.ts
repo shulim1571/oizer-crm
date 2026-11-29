@@ -51,5 +51,21 @@ describe('totals agree between screens', () => {
     const [{ all }] = (await db.query<Record<string, any>>(`select count(*) as all from public.campaign_summary where org_id = $1 and pool_id is null and balance < 0`, [OIZER])).rows;
     expect(Number(check.n)).toBe(Number(all));
   });
+
+  // Item 5: the books box said its findings were all "on the Task Sheet"; dismissed ones aren't, held ones are set aside.
+  it('a dismissed books-check finding leaves the Task Sheet, a held one stays there marked held', async () => {
+    await add(db, 'rv-noacct', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 25, 0, 'Cash'`);   // no bank account
+    await add(db, 'rv-zero', 'type, status, amount, fee, payment_method', `'Payment', 'completed', 0, 0, 'Cash'`);    // $0 gift
+    await db.query(`select public.run_integrity($1)`, [OIZER]);
+    const sheet = async () => (await q(db, `select task_key, held from public.admin_task_sheet where task_type = 'integrity' order by task_key`))
+      .map(r => [r.task_key, r.held]);
+    const before = await sheet();
+    expect(before).toEqual(expect.arrayContaining([['integrity:no_account', false], ['integrity:fee_out_of_range', false]]));
+    await q(db, `select public.log_task_action('integrity:no_account', 'integrity', 'Books check', 'dismissed', null)`);
+    await q(db, `select public.log_task_action('integrity:fee_out_of_range', 'integrity', 'Books check', 'held', null)`);
+    const after = await sheet();
+    expect(after.find(r => r[0] === 'integrity:no_account')).toBeUndefined();
+    expect(after).toContainEqual(['integrity:fee_out_of_range', true]);
+  });
 });
 

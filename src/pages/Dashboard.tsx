@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { booksFindings } from '../lib/booksHealth';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CalendarClock, CalendarDays, CalendarRange, Clock, Handshake, TrendingUp } from 'lucide-react';
 import DataTable from '../components/DataTable';
@@ -274,13 +275,20 @@ export function BalanceSummaryPage() {
 
 /**
  * Books health (readiness #26): the latest nightly check of the books, green when every check came back clean,
- * red with what it found (each also on the Task Sheet). Admins only; "Check now" runs it again.
+ * red with what it found (each also on the Task Sheet, unless dismissed or held there: src/lib/booksHealth.ts). Admins only; "Check now" runs it again.
  */
 function BooksHealth() {
   const [busy, setBusy] = useState(false);
-  const q = useQuery(async () => ((await supabase.from('integrity_runs').select('ran_at, ok, results').order('ran_at', { ascending: false }).limit(1)).data ?? [])[0] as Row | undefined, []);
-  const run = q.data;
-  const found = ((run?.results ?? []) as Row[]).filter(r => Number(r.n) > 0);
+  const q = useQuery(async () => {
+    const [runs, sheet] = await Promise.all([
+      supabase.from('integrity_runs').select('ran_at, ok, results').order('ran_at', { ascending: false }).limit(1),
+      // Which findings are still on the Task Sheet: a dismissed one isn't there, a held one is set aside.
+      supabase.from('admin_task_sheet').select('task_key, held').eq('task_type', 'integrity'),
+    ]);
+    return { run: ((runs.data ?? [])[0] as Row | undefined), sheet: (sheet.data ?? []) as Row[] };
+  }, []);
+  const run = q.data?.run;
+  const { findings: found, waiting } = booksFindings((run?.results ?? []) as Row[], q.data?.sheet ?? []);
   async function now() {
     setBusy(true);
     await supabase.rpc('check_books_now');
@@ -292,7 +300,10 @@ function BooksHealth() {
     <div className={`books-health ${run ? (run.ok ? 'ok' : 'bad') : ''}`} role="status">
       <b>Books health: {run ? (run.ok ? 'all checks clean' : `${found.length} check${found.length === 1 ? '' : 's'} need a look`) : 'not checked yet'}</b>
       {run && <span className="muted small"> · checked {new Date(run.ran_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: orgTimeZone() })}</span>}
-      {found.length > 0 && <span className="small"> · {found.map(r => `${r.label} (${r.n})`).join(' · ')} · <Link to="/task-sheet">on the Task Sheet</Link></span>}
+      {found.length > 0 && (
+        <span className="small"> · {found.map(r => `${r.label} (${r.n})${r.state === 'waiting' ? '' : ` (${r.state} on the Task Sheet)`}`).join(' · ')}
+          {waiting > 0 && <> · <Link to="/task-sheet">{waiting} waiting on the Task Sheet</Link></>}</span>
+      )}
       <button type="button" className="link small" disabled={busy} onClick={now}>{busy ? 'Checking…' : 'Check now'}</button>
     </div>
   );

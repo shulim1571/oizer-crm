@@ -36,5 +36,23 @@ describe("Moshe's site review fixes", () => {
   it("Campaigns' Below zero button says which campaigns it counts", () => {
     expect(read('src/pages/Campaigns.tsx')).toContain("title={`${TITLES[mode]} below zero. The Dashboard's books check counts campaigns below zero of every status.`}");
   });
+
+  it('Books health counts only the findings still waiting on the Task Sheet', async () => {
+    const { booksFindings } = await import('./booksHealth');
+    const results = [
+      { key: 'fee_missing', label: 'Completed gifts with a payment method but no fee', n: 3084 },
+      { key: 'batch_mismatch', label: 'Batch deposits', n: 538 },
+      { key: 'negative_balance', label: 'Campaigns below zero', n: 76 },
+      { key: 'net_mismatch', label: 'Net', n: 0 },
+    ];
+    const sheet = [{ task_key: 'integrity:fee_missing', held: false }, { task_key: 'integrity:batch_mismatch', held: true }];
+    const { findings, waiting } = booksFindings(results, sheet);
+    expect(findings.map(f => [f.key, f.state])).toEqual([['fee_missing', 'waiting'], ['batch_mismatch', 'held'], ['negative_balance', 'dismissed']]);
+    expect(waiting).toBe(1);
+    const d = read('src/pages/Dashboard.tsx');
+    expect(d).toContain(".from('admin_task_sheet').select('task_key, held').eq('task_type', 'integrity')");
+    expect(d).toContain('{waiting} waiting on the Task Sheet');
+    expect(d).not.toContain('<Link to="/task-sheet">on the Task Sheet</Link>');
+  });
 });
 
