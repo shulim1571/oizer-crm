@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { taskCount } from '../lib/taskCount';
 import { Link } from 'react-router-dom';
 import { X } from 'lucide-react';
 import DataTable, { type Column } from '../components/DataTable';
@@ -134,11 +135,12 @@ export function useTaskCount(enabled: boolean, refreshKey: unknown) {
   const [count, setCount] = useState(0);
   useEffect(() => {
     if (!enabled) return;
-    const load = () => supabase.from('admin_task_sheet').select('task_key', { count: 'exact', head: true }).eq('held', false)
-      .then(({ count: n }) => setCount(n ?? 0));
-    load();
-    window.addEventListener('task-sheet-changed', load);
-    return () => window.removeEventListener('task-sheet-changed', load);
+    let live = true;
+    const load = (fresh: boolean) => taskCount(fresh).then(n => { if (live) setCount(n); }, () => {});
+    const changed = () => load(true);
+    load(false);
+    window.addEventListener('task-sheet-changed', changed);
+    return () => { live = false; window.removeEventListener('task-sheet-changed', changed); };
   }, [enabled, refreshKey]);
   return count;
 }
