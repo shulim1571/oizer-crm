@@ -4,9 +4,11 @@
 // organization, only while that campaign's page is open). The database checks the person, as them, and books the lookup against the limits that keep
 // usage inside Azure Maps' free tier (address_suggest_begin); then this function asks Azure Maps Search Address
 // (api-version 1.0, typeahead, US only) with the platform key AZURE_MAPS_KEY and returns up to five street addresses,
-// narrowed to the organization's region or with it first, when it has one (address_region).
+// narrowed to the organization's region or with it first, when it has one (address_region): its nearby area first,
+// then its states in the order listed (Moshe, 2026-12-01). With { org, place } it looks up a place's location once,
+// for that setting (staff only).
 // Nothing is saved: the person picks one (or none). The key never leaves this function and is never logged.
-import { AZURE_SEARCH_ADDRESS, cleanQuery, readRegion, searchParams, toSuggestions, type Region } from '../_shared/azureMaps.ts';
+import { AZURE_SEARCH_ADDRESS, cleanQuery, placeParams, readRegion, searchParams, toPlace, toSuggestions, type Region } from '../_shared/azureMaps.ts';
 import { apiHeaders } from '../_shared/keys.ts';
 
 const url = Deno.env.get('SUPABASE_URL')!;
@@ -93,7 +95,7 @@ async function orgRegion(org: string): Promise<Region | null> {
 Deno.serve(async req => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return reply({ error: 'Method not allowed' }, 405);
-  let b: { org?: unknown; query?: unknown; campaign?: unknown };
+  let b: { org?: unknown; query?: unknown; campaign?: unknown; place?: unknown };
   try { b = await req.json(); } catch { return reply({ error: 'Bad request' }, 400); }
   if (typeof b.org !== 'string' || !b.org) return reply({ error: 'Missing organization' }, 400);
   // A payment page names its campaign; staff are signed in.
@@ -104,6 +106,28 @@ Deno.serve(async req => {
   } else if (!token) {
     return reply({ error: 'Sign in to look up addresses' }, 401);
   }
+  // Settings → Address suggestions looks up the nearby area's location once, when it's saved (Moshe, 2026-12-01):
+  // staff only, never from a payment page, and booked like any other lookup.
+  if (b.place !== undefined) {
+    const place = cleanQuery(b.place);
+    if (fromPage || !place) return reply({ error: 'Type a place, for example Brooklyn, NY' }, 400);
+    const placeKey = Deno.env.get('AZURE_MAPS_KEY');
+    if (!placeKey) { console.error('address-suggest: AZURE_MAPS_KEY is not set'); return reply({ error: 'Address lookups aren\'t available right now.' }); }
+    const refusedPlace = await begin(token, b.org);
+    if (refusedPlace) return reply({ error: refusedPlace }, refusedPlace.startsWith('Address suggestions') ? 429 : 403);
+    try {
+      const params = placeParams(place);
+      params.set('subscription-key', placeKey);
+      const res = await fetch(`${AZURE_SEARCH_ADDRESS}?${params}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+      if (!res.ok) { console.error('address-suggest: Azure Maps answered %s', res.status); return reply({ error: 'Couldn\'t look that place up right now.' }); }
+      const found = toPlace(await res.json().catch(() => null));
+      return reply(found ? { place: found } : { error: `Couldn't find "${place}". Try a city and state, for example Brooklyn, NY.` });
+    } catch (e) {
+      console.error('address-suggest: Azure Maps request failed: %s', e instanceof Error ? e.name : 'error');
+      return reply({ error: 'Couldn\'t reach address lookups. Please try again.' });
+    }
+  }
+
   const query = cleanQuery(b.query);
   if (!query) return reply({ suggestions: [] });   // under 3 characters (or far too long): nothing to look up, nothing booked
 

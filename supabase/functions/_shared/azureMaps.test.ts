@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { cleanQuery, formatSuggestion, readRegion, searchParams, toSuggestions } from './azureMaps.ts';
+import { cleanQuery, formatSuggestion, milesBetween, placeParams, readRegion, searchParams, toPlace, toSuggestions } from './azureMaps.ts';
 
 // Azure Maps Search Address (api-version 1.0), US only, typeahead (Shulim, 2026-11-25). Sample data only.
 const sample = {
@@ -55,8 +55,9 @@ describe('Azure Maps address suggestions', () => {
     expect(src).not.toMatch(/console\.\w+\([^)]*\bip\b/);
     expect(src).not.toMatch(/p_ip_hash: ip\b/);
     // Each lookup is booked (as the person, or for a payment page) before Azure is asked.
-    expect(src.indexOf('await begin(token, b.org)')).toBeLessThan(src.indexOf('await fetch(`${AZURE_SEARCH_ADDRESS}'));
-    expect(src.indexOf('await beginPublic(')).toBeLessThan(src.indexOf('await fetch(`${AZURE_SEARCH_ADDRESS}'));
+    // (The last Azure request is the suggestions one; the place lookup above it is booked with begin too.)
+    expect(src.indexOf('await begin(token, b.org)')).toBeLessThan(src.lastIndexOf('await fetch(`${AZURE_SEARCH_ADDRESS}'));
+    expect(src.indexOf('await beginPublic(')).toBeLessThan(src.lastIndexOf('await fetch(`${AZURE_SEARCH_ADDRESS}'));
     expect(src).not.toMatch(/console\.\w+\([^)]*(key|params|AZURE_SEARCH_ADDRESS)/);
     expect(src).not.toMatch(/reply\([^)]*key/);
     expect(src).toContain("import { apiHeaders } from '../_shared/keys.ts';");
@@ -91,3 +92,69 @@ describe('Azure Maps address suggestions', () => {
     expect(src).toContain('key=eq.address_region');
   });
 });
+
+// Nearby first (Moshe, 2026-12-01): an organization's nearby area ranks first, then its states in the order listed.
+describe('address suggestions nearby first', () => {
+  const at = (n: string, city: string, state: string, zip: string, lat: number, lon: number) =>
+    ({ type: 'Point Address', position: { lat, lon }, address: { streetNumber: n, streetName: 'Sample Ave', localName: city, countrySubdivisionCode: state, postalCode: zip, countryCode: 'US' } });
+  // Azure's order: Albany, Newark, Brooklyn, Ohio, Monsey (sample addresses).
+  const data = { results: [
+    at('1', 'Albany', 'NY', '12207', 42.65, -73.75), at('2', 'Newark', 'NJ', '07102', 40.73, -74.17),
+    at('3', 'Brooklyn', 'NY', '11219', 40.63, -73.99), at('4', 'Columbus', 'OH', '43215', 39.96, -83.0),
+    at('5', 'Monsey', 'NY', '10952', 41.11, -74.07),
+  ] };
+  const brooklyn = { name: 'Brooklyn, NY', lat: 40.6501, lon: -73.9496, miles: 15 };
+
+  it('reads a nearby area with the states, in their order', () => {
+    expect(readRegion({ mode: 'prefer', states: ['ny', 'NJ'], near: brooklyn })).toEqual({ mode: 'prefer', states: ['NY', 'NJ'], near: brooklyn });
+    expect(readRegion({ mode: 'prefer', states: [], near: brooklyn })).toEqual({ mode: 'prefer', states: [], near: brooklyn });   // a nearby area alone
+    expect(readRegion({ mode: 'prefer', states: ['NY'], near: { name: 'Nowhere', lat: 'x', lon: 0 } })).toEqual({ mode: 'prefer', states: ['NY'] });
+    expect(readRegion({ mode: 'prefer', states: ['NY'], near: { name: 'B', lat: 40.6, lon: -73.9 } })!.near!.miles).toBe(15);   // the usual distance
+    expect(readRegion({ mode: 'off', states: ['NY'], near: brooklyn })).toBeNull();
+  });
+
+  it('ranks the nearby area first, then each state in order, then the rest, each in Azure\'s order', () => {
+    const r = toSuggestions(data, { mode: 'prefer', states: ['NY', 'NJ'], near: brooklyn }).map(s => s.city);
+    expect(r).toEqual(['Brooklyn', 'Newark', 'Albany', 'Monsey', 'Columbus']);   // Newark is within 15 miles: nearby, after Brooklyn (NY first)
+    const tight = toSuggestions(data, { mode: 'prefer', states: ['NY', 'NJ'], near: { ...brooklyn, miles: 5 } }).map(s => s.city);
+    expect(tight).toEqual(['Brooklyn', 'Albany', 'Monsey', 'Newark', 'Columbus']);   // NY before NJ, then the rest
+    expect(toSuggestions(data, { mode: 'prefer', states: ['NJ', 'NY'] }).map(s => s.city)).toEqual(['Newark', 'Albany', 'Brooklyn', 'Monsey', 'Columbus']);
+    expect(toSuggestions(data, { mode: 'only', states: ['NY'], near: { ...brooklyn, miles: 5 } }).map(s => s.city)).toEqual(['Brooklyn', 'Albany', 'Monsey']);
+  });
+
+  it('points Azure at the nearby area', () => {
+    const p = searchParams('12 Sample', { mode: 'prefer', states: ['NY', 'NJ'], near: brooklyn });
+    expect([p.get('lat'), p.get('lon'), p.get('limit')]).toEqual(['40.6501', '-73.9496', '20']);
+  });
+
+  it('measures miles', () => {
+    expect(milesBetween([40.6501, -73.9496], [40.73, -74.17])).toBeGreaterThan(10);
+    expect(milesBetween([40.6501, -73.9496], [40.73, -74.17])).toBeLessThan(15);
+  });
+
+  it('looks up a place once for the setting', () => {
+    expect(placeParams('Brooklyn, NY').get('typeahead')).toBeNull();
+    expect(placeParams('Brooklyn, NY').get('limit')).toBe('1');
+    expect(toPlace({ results: [{ position: { lat: 40.65, lon: -73.95 }, address: { localName: 'Brooklyn', countrySubdivisionCode: 'NY', countryCode: 'US' } }] }))
+      .toEqual({ name: 'Brooklyn, NY', lat: 40.65, lon: -73.95 });
+    expect(toPlace({ results: [] })).toBeNull();
+    expect(toPlace({ results: [{ position: { lat: 51.5, lon: -0.1 }, address: { countryCode: 'GB', municipality: 'London' } }] })).toBeNull();
+  });
+
+  it('the function looks a place up only for signed-in staff, booked like a lookup', () => {
+    const src = readFileSync('supabase/functions/address-suggest/index.ts', 'utf8');
+    const place = src.slice(src.indexOf('if (b.place !== undefined) {'), src.indexOf('const query = cleanQuery(b.query);'));
+    expect(place).toContain("if (fromPage || !place) return reply({ error: 'Type a place, for example Brooklyn, NY' }, 400);");
+    expect(place.indexOf('await begin(token, b.org)')).toBeLessThan(place.indexOf('await fetch('));
+    expect(place).not.toMatch(/reply\([^)]*placeKey/);
+  });
+
+  it("Oizer's own setting favors Brooklyn, then NY, then NJ, added only when it has none", () => {
+    const m = readFileSync('supabase/migrations/20261222010700_oizer_address_near.sql', 'utf8');
+    expect(m).toContain("where o.slug = 'oizer'");
+    expect(m).toContain('on conflict (org_id, key) do nothing;');
+    expect(m).toContain("'states', jsonb_build_array('NY', 'NJ')");
+    expect(m).toContain("jsonb_build_object('name', 'Brooklyn, NY', 'lat', 40.6501, 'lon', -73.9496, 'miles', 15)");
+  });
+});
+

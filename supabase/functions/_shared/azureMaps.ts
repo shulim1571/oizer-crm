@@ -9,8 +9,16 @@ export const MAX_SUGGESTIONS = 5;
 /**
  * The organization's region for suggestions (Shulim, 2026-11-25), the setting address_region: one or more states, and
  * whether to show only addresses there or show them first. Null when not set.
+ *
+ * Nearby first (Moshe, 2026-12-01): the states rank in the order listed (NY, then NJ), and an optional nearby area
+ * (near: a place, its location and a distance in miles) ranks addresses within that distance ahead of the rest. Azure's
+ * own ranking is pointed at the nearby area (else the first state). Each organization sets its own; nothing is
+ * assumed for an organization that hasn't.
  */
-export interface Region { mode: 'only' | 'prefer'; states: string[] }
+export interface Near { name: string; lat: number; lon: number; miles: number }
+export interface Region { mode: 'only' | 'prefer'; states: string[]; near?: Near }
+export const NEAR_MILES = [5, 10, 15, 25, 50];
+export const DEFAULT_NEAR_MILES = 15;
 
 /** Roughly the middle of each state (and DC), to point Azure's ranking at the region. */
 export const STATE_CENTERS: Record<string, [number, number]> = {
@@ -25,12 +33,32 @@ export const STATE_CENTERS: Record<string, [number, number]> = {
   WV: [38.6, -80.6], WI: [44.6, -89.9], WY: [43.0, -107.6],
 };
 
-/** The setting's value as a region: known two-letter states only; null when it's off or names no state. */
+/** A saved nearby area, or undefined when it's missing or doesn't hold a US-ish location. */
+export function readNear(v: unknown): Near | undefined {
+  const n = v as { name?: unknown; lat?: unknown; lon?: unknown; miles?: unknown } | null;
+  if (!n || typeof n !== 'object') return undefined;
+  const lat = Number(n.lat), lon = Number(n.lon), miles = Number(n.miles ?? DEFAULT_NEAR_MILES);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < 15 || lat > 72 || lon < -180 || lon > -60) return undefined;
+  return { name: String(n.name ?? '').trim().slice(0, 80), lat, lon, miles: Number.isFinite(miles) && miles > 0 ? Math.min(miles, 100) : DEFAULT_NEAR_MILES };
+}
+
+/** The setting's value as a region: known two-letter states only, in the order given; null when it's off or names
+ *  neither a state nor a nearby area. */
 export function readRegion(v: unknown): Region | null {
-  const r = v as { mode?: unknown; states?: unknown } | null;
-  if (!r || (r.mode !== 'only' && r.mode !== 'prefer') || !Array.isArray(r.states)) return null;
-  const states = [...new Set(r.states.map(x => String(x).trim().toUpperCase()).filter(x => x in STATE_CENTERS))];
-  return states.length ? { mode: r.mode, states } : null;
+  const r = v as { mode?: unknown; states?: unknown; near?: unknown } | null;
+  if (!r || (r.mode !== 'only' && r.mode !== 'prefer')) return null;
+  const states = Array.isArray(r.states) ? [...new Set(r.states.map(x => String(x).trim().toUpperCase()).filter(x => x in STATE_CENTERS))] : [];
+  const near = readNear(r.near);
+  if (!states.length && !near) return null;
+  return near ? { mode: r.mode, states, near } : { mode: r.mode, states };
+}
+
+/** Miles between two points (haversine). */
+export function milesBetween(a: [number, number], b: [number, number]): number {
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 3958.8 * 2 * Math.asin(Math.sqrt(h));
 }
 
 /** What was typed, tidied, or null when it's too short or too long to look up. */
@@ -42,15 +70,33 @@ export function cleanQuery(q: unknown): string | null {
 
 /**
  * The request's query string, without the key (the caller appends subscription-key). With a region, Azure is pointed at
- * its first state (lat/lon only ranks, it doesn't limit) and asked for more, so enough are left after narrowing.
+ * its nearby area, else its first state (lat/lon only ranks, it doesn't limit), and asked for more, so enough are
+ * left after ranking and narrowing.
  */
 export function searchParams(query: string, region: Region | null = null): URLSearchParams {
   const p = new URLSearchParams({
     'api-version': '1.0', query, typeahead: 'true', countrySet: 'US', limit: String(region ? 20 : MAX_SUGGESTIONS + 3), language: 'en-US',
   });
-  const center = region ? STATE_CENTERS[region.states[0]] : undefined;
+  const center: [number, number] | undefined = region?.near ? [region.near.lat, region.near.lon] : region ? STATE_CENTERS[region.states[0]] : undefined;
   if (center) { p.set('lat', String(center[0])); p.set('lon', String(center[1])); }
   return p;
+}
+
+/** Looking up a place (a city and state, or a ZIP) for the nearby area: one result, not typeahead. */
+export function placeParams(place: string): URLSearchParams {
+  return new URLSearchParams({ 'api-version': '1.0', query: place, countrySet: 'US', limit: '1', language: 'en-US' });
+}
+
+/** The place found: its name as Azure gives it and its location; null when nothing usable came back. */
+export function toPlace(data: unknown): { name: string; lat: number; lon: number } | null {
+  const r = (data as { results?: { position?: { lat?: number; lon?: number }; address?: AzureAddress }[] } | null)?.results?.[0];
+  const lat = Number(r?.position?.lat), lon = Number(r?.position?.lon);
+  if (!r || !Number.isFinite(lat) || !Number.isFinite(lon) || (r.address?.countryCode && r.address.countryCode !== 'US')) return null;
+  const a = r.address ?? {};
+  const city = (a.localName || a.municipalitySubdivision || String(a.municipality ?? '').split(',')[0] || '').trim();
+  const state = String(a.countrySubdivisionCode || a.countrySubdivision || '').trim().toUpperCase();
+  const name = [city, state].filter(Boolean).join(', ') || String(a.freeformAddress ?? '').trim();
+  return name ? { name, lat, lon } : null;
 }
 
 export interface AzureAddress {
@@ -70,9 +116,10 @@ export function formatSuggestion(s: Pick<Suggestion, 'street' | 'city' | 'state'
  * that aren't addresses (a whole city or ZIP code) and repeats are left out.
  */
 export function toSuggestions(data: unknown, region: Region | null = null): Suggestion[] {
-  const results = (data as { results?: { type?: string; address?: AzureAddress }[] } | null)?.results;
+  const results = (data as { results?: { type?: string; address?: AzureAddress; position?: { lat?: number; lon?: number } }[] } | null)?.results;
   if (!Array.isArray(results)) return [];
   const out: Suggestion[] = [];
+  const near = new Set<Suggestion>();   // within the nearby area's distance
   const seen = new Set<string>();
   for (const r of results) {
     const a = r?.address;
@@ -88,11 +135,18 @@ export function toSuggestions(data: unknown, region: Region | null = null): Sugg
     const one_line = formatSuggestion(parts, true);
     if (seen.has(one_line)) continue;
     seen.add(one_line);
-    out.push({ ...parts, one_line, two_lines: formatSuggestion(parts, false) });
+    const sug = { ...parts, one_line, two_lines: formatSuggestion(parts, false) };
+    const lat = Number(r.position?.lat), lon = Number(r.position?.lon);
+    if (region?.near && Number.isFinite(lat) && Number.isFinite(lon) && milesBetween([region.near.lat, region.near.lon], [lat, lon]) <= region.near.miles) near.add(sug);
+    out.push(sug);
   }
   if (!region) return out.slice(0, MAX_SUGGESTIONS);
-  const inRegion = (x: Suggestion) => region.states.includes(x.state);
-  // Only the region's addresses, or the region's first (each group keeps Azure's order).
-  const ranked = region.mode === 'only' ? out.filter(inRegion) : [...out.filter(inRegion), ...out.filter(x => !inRegion(x))];
+  // Nearby first, then each state in the order listed, then the rest (or, for "only", nothing else; a nearby address
+  // counts as in the region). Within the nearby addresses the states keep their order too (Brooklyn before Newark).
+  // Otherwise Azure's order stays, so the best match for what was typed still leads within each group.
+  const stateRank = (x: Suggestion) => { const i = region.states.indexOf(x.state); return i >= 0 ? i : region.states.length; };
+  const ranked = out.map((x, i) => ({ x, i, nearby: near.has(x) ? 0 : 1, st: stateRank(x) }))
+    .filter(r => region.mode !== 'only' || r.nearby === 0 || r.st < region.states.length)
+    .sort((a, b) => a.nearby - b.nearby || a.st - b.st || a.i - b.i).map(r => r.x);
   return ranked.slice(0, MAX_SUGGESTIONS);
 }
