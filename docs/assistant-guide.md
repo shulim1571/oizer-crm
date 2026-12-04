@@ -11,7 +11,10 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 - **Fundraiser** (shown as "manager" in some places): sees only the campaigns they are primary or secondary on.
   They can enter payments that wait for an admin's approval (if allowed), request payouts, request new campaigns,
   book machines, manage their donors and call lists, and see their campaigns' balances.
-- People who sign in and aren't set up yet wait until an admin gives them a role under Settings > Users & Access.
+- **Getting access**: people make their own login on the sign-in page (**First time? Create a login**, then
+  **Create login**). A fundraiser whose email is on file is matched automatically; anyone else waits as Pending
+  until an admin gives them a role under Settings > Users & Access > Users (the row's menu: **Change role or
+  records…**; roles Pending, Fundraiser, Community Guest, Admin).
 
 ## Campaigns
 
@@ -64,8 +67,9 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 - Fees: each payment method has a fee; a failed charge never has a fee.
 - **Pledges** track promised amounts and installments; payments can be matched to a pledge.
 - **Recurring** lists scheduled card or bank charges: pause, resume, retry or cancel them.
-- **Receipts**: the standard receipt text is set under Receipts (a fundraiser can also have their own, on their
-  page); campaigns don't have their own receipt text. Receipts can be emailed, texted or printed.
+- **Receipts**: the standard receipt text is under Settings > Messaging > Receipt Text. A campaign can have its own:
+  on the campaign's Settings tab, **Receipt text for this campaign** (admins). Fundraiser pages no longer have receipt
+  text. Receipts can be emailed, texted or printed.
 
 ## Payouts and checks
 
@@ -117,8 +121,11 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 ## Settings
 
 - **Organization**: name, legal name, EIN, address, phone and email (the phone and email show on payment pages),
-  Zelle, check payee, director, time zone, logo and color. Web Addresses and API Keys are tabs there.
-- **Users & Access**: invite people and set roles. **Notifications**: what each person gets by email or text.
+  Zelle, check payee, director, time zone, logo and color. Web Addresses and API Keys are tabs there. Further down the
+  Details tab: Task Sheet (stale check days), Campaign IDs, **Security** (idle sign-out), **Donary cash and checks**
+  and **Address suggestions**.
+- **Users & Access**: tabs Users, Permissions (Super Admin), Guests and Admin emails; set each person's role there
+  (people create their own login first). **Notifications**: what each person gets by email or text.
 - **Organization > API Keys**: bot check (Turnstile) keys, email and text keys, and the AI help assistant settings.
 - **Payments**: Card Processing (Sola keys), Methods & Fees, Payout Methods, Bank Accounts.
 - **Campaign Templates** and **Data Import** are under Settings too.
@@ -138,7 +145,49 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 - **Bank Reconciliation and Plaid need a verified session.** Admins without two-step verification see a prompt there
   to set it up; the rest of FundBase works as usual.
 - New passwords need at least 12 characters, including a number and a special character.
-- You are signed out after 30 minutes without activity, and after 12 hours in any case.
+- You are signed out after a time without activity: 30 minutes unless an admin changes it under Settings >
+  Organization > **Security** (**Sign out after (minutes idle)**, 5 to 720 minutes, **Save security settings**). Everyone
+  is signed out after 12 hours in any case.
+
+## How-tos
+
+- **Add a donor**: Donors > **New donor**. Admins fill in the donor form (Country, English Title, First Name, Last
+  Name, Yiddish names, phones, email, address...) and **Save**. Fundraisers get a short form (First name, Last name,
+  Cell phone, Email, Address, Country) and **Add donor**; search first so nobody gets two records.
+- **Merge duplicate donors** (admins): Donors > **More** > **Possible duplicates** lists donors that look the same
+  (Why, Donors, Who). Click a group, choose whose details to **Keep**, tick the ones to **Merge in**, then **Merge**.
+  Donations, pledges and contact log move over; blanks fill in from the others. It can't be undone.
+- **Data Import** (Settings > Data Import, Super Admin): pick the step (Campaigns, Donors, Donation history,
+  Pledges, then Fundraisers, optional), download the **Excel** or **CSV** template, choose what to do with records
+  already here (Skip them, Fill in blanks on the existing record, Add them as new), pick the file (.xlsx or .csv, up to
+  10 MB). The preview saves nothing; **Import N rows** saves the good rows. The Import log lists each import and can
+  reverse one. Contact lists are imported from a campaign's page (More > Import contacts).
+- **Task Sheet vs Campaign Tasks**: the **Task Sheet** (admins) is filled by FundBase with things to act on (payout and
+  campaign requests, pending manual payments, unattributed payments, checks to print, returned checks, overdue
+  pledges, books checks...). Tabs **Waiting** and **History**; open an item to act on it, take it off the sheet with a
+  note, or hold it for later. **Campaign Tasks** are to-dos people add themselves: **Add task** (a to-do with a due
+  date, campaign and donor) or **Call list**; overdue ones show Overdue.
+- **Reports**: Reports > **Sources** (raised, fees and net by source for a period, category and campaign; fundraisers
+  see their own), **Sources & machines**, **Balances** and **Bookings** (admins). A campaign's own report and donor list
+  are on its **More** menu (**Report**, **Donor list**), with CSV and Excel.
+- **Transfers** (move money between campaigns): admins use **Transfers** in the menu (under Transactions) > **New transfer**,
+  then **Continue** and **Post transfer**; **Reverse** undoes one. A campaign's primary fundraiser uses **Request a
+  transfer** on the campaign's Transfers tab and **Send request**; admins approve it from the Task Sheet (**Approve
+  and transfer**).
+- **Payees** (who gets paid): **Payees** in the menu. Admins add one with **New payee**; open a payee for its payout
+  history, **Edit**, **Flag Do Not Pay** (shown whenever a payout to them is approved) or **Merge with another payee**.
+- **Fundraisers** (admins): **Fundraisers** > **New fundraiser**; the **Directory** tab lists them with their
+  campaigns and last sign-in. A fundraiser signs in with the email on file and is matched automatically.
+- **Receipts** (admins): Transactions > **Receipts**: **Issue receipt**, **Receipt a date range**, **Year-end tax
+  statement**, and **Void & Correct** on an issued receipt. Text: see Receipts above.
+- **Address suggestions**: Settings > Organization > **Address suggestions**: Region (Anywhere in the US, Show these
+  first, Only these states), **States, in order** (e.g. NY, NJ), **Nearby area first** (e.g. Brooklyn, NY) and
+  **Within** (miles), then **Save address suggestions**. Suggestions under a street then show nearby addresses first,
+  then the states in that order.
+- **Donary cash & checks**: cash and check gifts from Donary aren't counted (totals, campaign progress, receipts,
+  alerts) until marked delivered. Settings > Organization > **Donary cash and checks** > **When one comes in**: Ignore
+  them (not counted), or Flag them for review. Flagged ones are listed under Transactions > **Donary cash & checks**;
+  **Mark delivered** counts them.
 
 ## The help assistant
 
