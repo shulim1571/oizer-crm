@@ -124,8 +124,8 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
   Zelle, check payee, director, time zone, logo and color. Web Addresses and API Keys are tabs there. Further down the
   Details tab: Task Sheet (stale check days), Campaign IDs, **Security** (idle sign-out), **Donary cash and checks**
   and **Address suggestions**.
-- **Users & Access**: tabs Users, Permissions (Super Admin), Guests and Admin emails; set each person's role there
-  (people create their own login first). **Notifications**: what each person gets by email or text.
+- **Users & Access**: menu tabs **Users** and **Activity Log** (who did what, and when). On Users: Users, Permissions
+  (Super Admin), Guests and Admin emails; set each person's role there (people create their own login first). **Notifications**: what each person gets by email or text.
 - **Organization > API Keys**: bot check (Turnstile) keys, email and text keys, and the AI help assistant settings.
 - **Payments**: Card Processing (Sola keys), Methods & Fees, Payout Methods, Bank Accounts.
 - **Campaign Templates** and **Data Import** are under Settings too.
@@ -153,19 +153,22 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 
 - **Add a donor**: Donors > **New donor**. Admins fill in the donor form (Country, English Title, First Name, Last
   Name, Yiddish names, phones, email, address...) and **Save**. Fundraisers get a short form (First name, Last name,
-  Cell phone, Email, Address, Country) and **Add donor**; search first so nobody gets two records.
+  Cell phone, Email, Address, Country) and **Add donor**; search first so nobody gets two records. Other ways: on New
+  Donation, type in the Donor box and pick **+ Create new donor**; in a **Call list**, **+ New donor**; in Batch entry,
+  tick **Create new donor** on the row.
 - **Merge duplicate donors** (admins): Donors > **More** > **Possible duplicates** lists donors that look the same
   (Why, Donors, Who). Click a group, choose whose details to **Keep**, tick the ones to **Merge in**, then **Merge**.
   Donations, pledges and contact log move over; blanks fill in from the others. It can't be undone.
 - **Data Import** (Settings > Data Import, Super Admin): pick the step (Campaigns, Donors, Donation history,
   Pledges, then Fundraisers, optional), download the **Excel** or **CSV** template, choose what to do with records
-  already here (Skip them, Fill in blanks on the existing record, Add them as new), pick the file (.xlsx or .csv, up to
-  10 MB). The preview saves nothing; **Import N rows** saves the good rows. The Import log lists each import and can
-  reverse one. Contact lists are imported from a campaign's page (More > Import contacts).
+  already here (donors: Skip them, Fill in blanks on the existing record, or Add them as new; campaigns: Skip them or
+  Overwrite the existing campaign), pick the file (.xlsx or .csv, up to 10 MB). The preview saves nothing; **Import N
+  rows** saves the good rows. The Import log lists each import; one can be reversed only within 24 hours. Contact lists
+  are imported from a campaign's page (More > Import contacts).
 - **Task Sheet vs Campaign Tasks**: the **Task Sheet** (admins) is filled by FundBase with things to act on (payout and
   campaign requests, pending manual payments, unattributed payments, checks to print, returned checks, overdue
   pledges, books checks...). Tabs **Waiting** and **History**; open an item to act on it, take it off the sheet with a
-  note, or hold it for later. **Campaign Tasks** are to-dos people add themselves: **Add task** (a to-do with a due
+  note, or (for an unattributed payment) **Hold for later**. **Campaign Tasks** are to-dos people add themselves: **Add task** (a to-do with a due
   date, campaign and donor) or **Call list**; overdue ones show Overdue.
 - **Reports**: Reports > **Sources** (raised, fees and net by source for a period, category and campaign; fundraisers
   see their own), **Sources & machines**, **Balances** and **Bookings** (admins). A campaign's own report and donor list
@@ -178,8 +181,9 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
   history, **Edit**, **Flag Do Not Pay** (shown whenever a payout to them is approved) or **Merge with another payee**.
 - **Fundraisers** (admins): **Fundraisers** > **New fundraiser**; the **Directory** tab lists them with their
   campaigns and last sign-in. A fundraiser signs in with the email on file and is matched automatically.
-- **Receipts** (admins): Transactions > **Receipts**: **Issue receipt**, **Receipt a date range**, **Year-end tax
-  statement**, and **Void & Correct** on an issued receipt. Text: see Receipts above.
+- **Receipts** (admins): **Issue receipt** and **Void & Correct** are on a donation (click it in Transactions); an
+  issued receipt opened from Transactions > **Receipts** has them too. That Receipts tab itself has **Receipt a date
+  range**. The **Year-end tax statement** is on the donor's profile, **Receipts & cards** tab. Text: see Receipts above.
 - **Address suggestions**: Settings > Organization > **Address suggestions**: Region (Anywhere in the US, Show these
   first, Only these states), **States, in order** (e.g. NY, NJ), **Nearby area first** (e.g. Brooklyn, NY) and
   **Within** (miles), then **Save address suggestions**. Suggestions under a street then show nearby addresses first,
