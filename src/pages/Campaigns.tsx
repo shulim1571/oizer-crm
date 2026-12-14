@@ -81,7 +81,7 @@ export default function Campaigns({ mode }: { mode: Mode }) {
     key: 'payment_page', label: 'Payment page', value: () => '',
     render: (r: Row) => r.status === 'closed' ? null : (
       <a className="btn small" href={paymentUrl(r)} target="_blank" rel="noopener noreferrer" title="Open this campaign's payment page"
-        onClick={e => e.stopPropagation()}><ExternalLink size={16} /> Payment page</a>
+        onClick={e => e.stopPropagation()} aria-label="Payment page"><ExternalLink size={16} /><span className="pay-page-label"> Payment page</span></a>
     ),
   };
   const columns = mode === 'all'

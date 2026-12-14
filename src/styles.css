@@ -342,7 +342,7 @@ img.logo { background: none; border-radius: var(--radius-md); }
 /* ------------------------------------------------------------------
    List views (Trubase UI): 32px page padding, 16px between title, summary and table; 1440px at most
    ------------------------------------------------------------------ */
-.view { display: flex; flex-direction: column; min-height: 100%; padding: var(--space-6); gap: var(--space-4); max-width: var(--content-max); }
+.view { display: flex; flex-direction: column; min-height: 100%; padding: var(--space-6); gap: var(--space-4); }
 .view.narrow { max-width: 960px; }
 .view-head { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 .view-title { display: flex; flex-direction: column; gap: 4px; }
@@ -414,6 +414,17 @@ table.grid { border-collapse: separate; border-spacing: 0; width: 100%; }
 .grid td:first-child { color: var(--text); font-weight: var(--fw-semibold); }
 .grid tbody tr:last-child td { border-bottom: 0; }
 .grid .right { text-align: right; font-variant-numeric: tabular-nums lining-nums; }
+/* Lists and pages use the whole width of the screen (Moshe, 2026-12-14: on a wide monitor the page stopped at
+   1440px with empty space beside it). Forms keep .view.narrow. Below 1920px screens, where a list can be wider than
+   its space, cells are a little tighter (12px, still on the 4px grid), headers may wrap onto two lines at their
+   spaces, and the Payment page button shows just its icon, so the last columns aren't cut off. */
+@media (max-width: 1919px) {
+  .grid th { padding: 8px 12px; white-space: normal; }
+  .grid td { padding: 4px 12px; }
+  .grid .pay-page-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* The ">" hint on clickable rows: the row still opens on click (the pointer shows it), and the room goes to data. */
+  .grid .chev { display: none; }
+}
 /* Campaigns list: a parent's figure that includes its teams says so under the amount (Moshe's site review). */
 .with-teams { display: block; font-size: 11px; line-height: 16px; color: var(--text-muted); }
 .grid tr.clickable { cursor: pointer; }
@@ -435,7 +446,7 @@ table.grid { border-collapse: separate; border-spacing: 0; width: 100%; }
 /* ------------------------------------------------------------------
    Detail pages
    ------------------------------------------------------------------ */
-.detail { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6); max-width: var(--content-max); }
+.detail { display: flex; flex-direction: column; gap: var(--space-5); padding: var(--space-6); }
 .detail > .view { padding: 0; min-height: 0; }
 .detail-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .detail-head h1 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
