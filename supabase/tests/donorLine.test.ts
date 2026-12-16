@@ -1,0 +1,136 @@
+import type { PGlite } from '@electric-sql/pglite';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { ADMIN, MANAGER_1, OIZER, as, rows, seededDb } from './harness';
+
+// Donor phone line (Shulim, 2026-12-16). Sample data only: made-up keys, numbers and donors.
+const TOKEN = '0123456789abcdef0123456789abcdef';
+const SID = 'AC' + '0123456789abcdef0123456789abcdef';
+const CALL = 'CA' + '2'.repeat(32);
+const sql = (db: PGlite, q: string, params: unknown[] = [], user = ADMIN) => as(db, user, tx => tx.query(q, params));
+const svc = async (db: PGlite, q: string, params: unknown[] = []) => (await rows<Record<string, any>>(db, 'service_role', q, params))[0];
+const STRIPE = 'sk_test_SAMPLEsample0000';
+const stripeKeys = (db: PGlite, secret: string | null = STRIPE, connector: string | null = 'StripeConn', user = ADMIN) =>
+  sql(db, `select public.save_stripe_keys($1, $2)`, [secret, connector], user);
+const save = async (db: PGlite, o: { enabled?: boolean; phone?: string; code?: string | null; max?: number; token?: string | null; stripe?: boolean } = {}, user = ADMIN) => {
+  if (o.stripe !== false) await stripeKeys(db, STRIPE, 'StripeConn', user);
+  return sql(db, `select public.save_donor_line_settings($1, $2, $3, $4, $5, $6)`,
+    [o.enabled ?? true, o.phone ?? '(845) 613-4801', o.code ?? null, o.max ?? 5000, SID, o.token === undefined ? TOKEN : o.token], user);
+};
+const DONOR = { first_name: 'Sample', last_name: 'Donor', phone: '7185550123', email: 'sample.donor@example.org', street: '100 Sample St', zip: '11219', country: 'USA', address: '100 Sample St, 11219' };
+
+describe('donor phone line', () => {
+  let base: PGlite;
+  let db: PGlite;
+  beforeAll(async () => {
+    base = await seededDb();
+    await base.query(`update public.org_members set role = 'super_admin' where user_id = $1`, [ADMIN]);
+    await as(base, ADMIN, tx => tx.query(`select public.save_payment_settings('ifields_public', 'api_secret', null, true)`));
+  });
+  beforeEach(async () => { db = await base.clone(); });
+
+  it('only the Super Admin saves it; secrets are encrypted and never shown', async () => {
+    await save(db);
+    const [raw] = (await db.query<Record<string, any>>(`select * from public.donor_line_settings where org_id = $1`, [OIZER])).rows;
+    expect(raw.phone_number).toBe('+18456134801');
+    expect(Buffer.from(raw.twilio_token).toString()).not.toContain(TOKEN);
+    const [keys] = (await db.query<Record<string, any>>(`select stripe_secret, stripe_pay_connector from public.integration_keys where org_id = $1`, [OIZER])).rows;
+    expect(Buffer.from(keys.stripe_secret).toString()).not.toContain(STRIPE);
+    expect(keys.stripe_pay_connector).toBe('StripeConn');
+    const status = (await rows<{ s: any }>(db, ADMIN, `select public.donor_line_status() s`))[0].s;
+    expect(status).toMatchObject({ enabled: true, phone_number: '+18456134801', twilio_token_set: true, twilio_sid_last4: 'cdef',
+                                   stripe_key_set: true, stripe_mode: 'test', pay_connector: 'StripeConn' });
+    expect(JSON.stringify(status)).not.toContain(TOKEN);
+    expect(JSON.stringify(status)).not.toContain(STRIPE);
+    // An empty key keeps the one on file.
+    await stripeKeys(db, '', null);
+    await save(db, { token: '', stripe: false });
+    expect(await svc(db, `select public.org_stripe_key($1) k`, [OIZER])).toEqual({ k: STRIPE });
+    expect((await svc(db, `select twilio_token from public.donor_line_orgs('+18456134801')`)).twilio_token).toBe(TOKEN);
+    await db.query(`update public.org_members set role = 'admin' where user_id = $1`, [ADMIN]);
+    await expect(save(db, { stripe: false })).rejects.toThrow(/Only the Super Admin/);
+    await expect(stripeKeys(db)).rejects.toThrow(/Only the Super Admin/);
+    expect((await rows<{ s: any }>(db, MANAGER_1, `select public.donor_line_status() s`))[0].s).toBeNull();   // fundraisers: nothing
+  });
+
+  it("can't be turned on without its keys, and organizations sharing a number need a code", async () => {
+    await expect(save(db, { stripe: false })).rejects.toThrow(/first enter the Stripe secret key and the Pay Connector name/);
+    await expect(stripeKeys(db, 'pk_test_notasecret')).rejects.toThrow(/isn't a Stripe secret key/);
+    await expect(save(db, { token: null })).rejects.toThrow(/To turn the phone line on/);
+    await expect(save(db, { phone: '123' })).rejects.toThrow(/US phone number/);
+    const other = '00000000-0000-4000-8000-0000000000bb';
+    await db.query(`insert into public.organizations (id, name, slug) values ($1, 'Sample Other', 'sample-other')`, [other]);
+    await db.query(`insert into public.donor_line_settings (org_id, phone_number, org_code) values ($1, '+18456134801', '22')`, [other]);
+    await expect(save(db)).rejects.toThrow(/give yours an organization code/);
+    await save(db, { code: '11' });
+  });
+
+  it("the function's helpers are for the server only", async () => {
+    await save(db);
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select * from public.donor_line_orgs('+18456134801')`)).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.org_stripe_key($1)`, [OIZER])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select * from public.donor_line_claim($1, $2)`, [OIZER, '00000000-0000-4000-8000-000000000099'])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.donor_line_get($1)`, [CALL])).rejects.toThrow(/permission denied/);
+    }
+    expect((await svc(db, `select pay_connector from public.donor_line_orgs('+18456134801')`)).pay_connector).toBe('StripeConn');
+  });
+
+  it('keeps a call\'s answers only for the call, and never moves it to another organization', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{"amount": 36}')`, [CALL, OIZER]);
+    expect((await svc(db, `select public.donor_line_get($1) g`, [CALL])).g).toEqual({ org_id: OIZER, caller: '+17185550123', state: { amount: 36 } });
+    await svc(db, `select public.donor_line_put($1, '00000000-0000-4000-8000-0000000000bb', null, '{"amount": 1}')`, [CALL]);
+    expect((await svc(db, `select public.donor_line_get($1) g`, [CALL])).g.state).toEqual({ amount: 36 });
+    await svc(db, `select public.donor_line_end($1)`, [CALL]);
+    expect((await svc(db, `select public.donor_line_get($1) g`, [CALL])).g).toBeNull();
+  });
+
+  it('a phone gift follows the page\'s rules and is recorded exactly like a web gift, marked as by phone', async () => {
+    await save(db, { max: 500 });
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    const begin = (amount: number, recurring: object | null = null) =>
+      svc(db, `select public.donor_line_begin($1, $2, '1001', $3, false, $4, '{}', $5) r`, [OIZER, CALL, amount, JSON.stringify(DONOR), recurring && JSON.stringify(recurring)]).then(x => x.r);
+    await expect(begin(600)).rejects.toThrow(/By phone, the largest gift is \$500/);
+    const g = await begin(36, { frequency: 'monthly' });
+    const [t] = (await db.query<Record<string, any>>(`select requested_email, ip, method, kind, recurring_plan from public.gateway_transactions where id = $1`, [g.id])).rows;
+    expect(t).toMatchObject({ requested_email: 'Phone donation line', ip: 'phone +17185550123', method: 'card', kind: 'sale' });
+    // Claimed once (it can't be sent twice), charged at Stripe, and Stripe's answer recorded by the web page's own function.
+    expect(await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id])).toMatchObject({ kind: 'sale', amount: '36.00', recurring: true });
+    await expect(svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id])).rejects.toThrow(/already sent/);
+    const r = (await svc(db, `select public.record_gateway_result($1, $2, $3) r`, [OIZER, g.id,
+      JSON.stringify({ xResult: 'A', xRefNum: 'pi_Sample1', xToken: 'stripe:cus_Sample1:pm_SampleCard1', xMaskedCardNumber: 'xxxxxxxxxxxx1111', xCardType: 'Visa', xExp: '1230' })])).r;
+    expect(r).toMatchObject({ status: 'approved', ref_num: 'pi_Sample1' });
+    const [d] = (await db.query<Record<string, any>>(`select amount, status, source, created_by, card_last4, name from public.donations where id = $1`, [r.donation_id])).rows;
+    expect(d).toMatchObject({ amount: '36.00', status: 'completed', source: 'Online', created_by: 'Phone donation line', card_last4: '1111', name: 'Sample Donor' });
+    const [rec] = (await db.query<Record<string, any>>(`select frequency, status, payments_made from public.recurring_donations where id = $1`, [r.recurring_id])).rows;
+    expect(rec).toMatchObject({ frequency: 'monthly', status: 'active', payments_made: 1 });
+    // The kept card is the Stripe customer and payment method, encrypted like any token; the recurring job reads it back.
+    const [card] = (await db.query<{ t: string }>(`select extensions.pgp_sym_decrypt(token, public.payment_keys_key()) t from public.donor_cards where id = $1`, [r.card_id])).rows;
+    expect(card.t).toBe('stripe:cus_Sample1:pm_SampleCard1');
+    // A scheduled payment's Stripe key is the schedule and the payment's number: the same for every retry of it.
+    await db.query(`update public.recurring_donations set next_charge = current_date - 1 where id = $1`, [r.recurring_id]);
+    const due = await svc(db, `select * from public.claim_recurring_charges(5)`);
+    expect(due.card_token).toBe('stripe:cus_Sample1:pm_SampleCard1');
+    expect((await svc(db, `select public.stripe_idempotency_key($1, $2) k`, [OIZER, due.id])).k).toBe(`recurring-${r.recurring_id}-2`);
+  });
+
+  it('closes an attempt whose card was never entered, but never one already sent', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    const g = (await svc(db, `select public.donor_line_begin($1, $2, '1001', 36, false, $3, '{}', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).r;
+    await svc(db, `select public.donor_line_abandon($1, $2, 'Card not entered (caller-hung-up)')`, [OIZER, g.id]);
+    expect((await db.query<Record<string, any>>(`select status, error from public.gateway_transactions where id = $1`, [g.id])).rows[0])
+      .toEqual({ status: 'error', error: 'Card not entered (caller-hung-up)' });
+    const g2 = (await svc(db, `select public.donor_line_begin($1, $2, '1001', 36, false, $3, '{}', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).r;
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g2.id]);
+    await svc(db, `select public.donor_line_abandon($1, $2, 'x')`, [OIZER, g2.id]);
+    expect((await db.query<Record<string, any>>(`select status from public.gateway_transactions where id = $1`, [g2.id])).rows[0].status).toBe('pending');
+  });
+
+  it('takes nothing while the line is off', async () => {
+    await save(db, { enabled: false });
+    await svc(db, `select public.donor_line_put($1, $2, null, '{}')`, [CALL, OIZER]);
+    await expect(svc(db, `select public.donor_line_begin($1, $2, '1001', 36, false, $3, '{}', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).rejects.toThrow(/isn't taking donations/);
+
+  });
+});

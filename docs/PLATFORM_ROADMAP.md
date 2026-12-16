@@ -523,6 +523,13 @@ digits never reach our functions, which is the right approach. What it needs:
 - **Cost:** from $0.10–$0.15 per successful charge or tokenization (failed attempts aren't billed), plus voice minutes.
 Until then, phone donations keep going through the office.
 
+**Donor phone line: built on branch `feat/donor-phone-line` (2026-12-16), not deployed.** Twilio `<Pay>` on the
+separate PCI account with the organization's Stripe Pay Connector returns a Stripe PaymentMethod id; the `donate-line`
+function charges it with the organization's Stripe key (keeping it on a Stripe customer for a recurring gift) and
+records the answer with `record_gateway_result`, like a web gift; `recurring-charges` bills kept Stripe cards. Every
+question of the web payment page is asked by keypad or speech and read back. Keys are per organization. See
+`docs/donor-phone-line.md` for the setup, the Twilio console steps and what to confirm in test mode.
+
 **Still to come:** the remaining IVR flows in the spec (to be confirmed against it), and phone payments once the
 `<Pay>` decisions are made.
 

@@ -118,6 +118,13 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
   replies. Wrong PINs lock a phone (5 in an hour) or a campaign PIN (10 in an hour) for the rest of the hour.
   Every lookup is listed on that page.
 
+## Donor phone line
+
+- **Settings > Messaging > Donor Phone Line** (Super Admin): donors give by phone. They answer the payment page's
+  questions by keypad or speech, hear them read back, and enter the card through Twilio Pay with the organization's
+  Stripe Pay Connector; the gift is recorded like a web gift, marked "Phone donation line". The page takes the Stripe
+  secret key and the connector's name, and shows the webhook to set on the Twilio number.
+
 ## Settings
 
 - **Organization**: name, legal name, EIN, address, phone and email (the phone and email show on payment pages),

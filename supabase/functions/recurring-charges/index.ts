@@ -5,6 +5,7 @@
 
 import { fundCvvOk, fundCvvProblem } from '../_shared/fundCards.ts';
 import { apiHeaders } from '../_shared/keys.ts';
+import { chargeSaved } from '../_shared/stripePay.ts';
 const url = Deno.env.get('SUPABASE_URL')!;
 const GATEWAY = 'https://x1.cardknox.com/gatewayjson';
 
@@ -90,6 +91,23 @@ interface Due {
 
 async function charge(c: Due) {
   let result: Record<string, string>;
+  // A card kept by the donor phone line ("stripe:<customer>:<payment method>"): billed through Stripe with the
+  // organization's own Stripe key (Shulim, 2026-12-16). Everything else goes to Sola as before.
+  if (c.card_token?.startsWith('stripe:')) {
+    try {
+      const secret = await rpc('org_stripe_key', { p_org: c.org_id }) as string | null;
+      const key = await rpc('stripe_idempotency_key', { p_org: c.org_id, p_id: c.id }) as string;
+      result = secret
+        ? await chargeSaved(fetch, secret, c.card_token, { amount: Number(c.amount), invoice: c.invoice, description: c.campaign_label ? `Recurring: ${c.campaign_label}` : 'Recurring donation' }, key)
+        : { xResult: 'E', xError: 'The Stripe key isn\'t set up' };
+    } catch {
+      // No answer: the charge stays pending for an hour; the next run's retry of this payment uses the same Stripe
+      // idempotency key, so if the first went through Stripe answers with it instead of charging again.
+      return 'pending';
+    }
+    const g = await rpc('record_gateway_result', { p_org: c.org_id, p_id: c.id, p_result: kept(result) });
+    return g.status as string;
+  }
   if (!c.card_token) {
     result = { xResult: 'E', xError: c.method === 'ach' ? 'The saved bank account is no longer on file' : 'The saved card is no longer on file' };
   } else {
