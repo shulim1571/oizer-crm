@@ -18,7 +18,17 @@ Not deployed, migration not applied: the Stripe account isn't connected in Twili
    street (spoken, optional), ZIP (keyed, required), each of the page's own questions (a dedication and the like:
    spoken text, keyed number or date, 1/2 for a checkbox), and a message (spoken, optional). Each spoken answer is read
    back to confirm; emails are spelled out.
-7. **Read-back** of the whole gift: 1 to enter the card, 2 to start over.
+7. **Read-back** of the whole gift: 1 to go on to paying, 2 to start over.
+7a. **How to pay** (when the page takes charity cards; otherwise straight to the card): 1 credit or debit card, 2 a
+   charity card. Only the funds the organization takes (Settings > Payments) are offered, by name.
+7b. **Charity (DAF) card**: OJC, Pledger, Matbia or Donors Fund. The caller keys in the card number, then the expiry
+   and CVV as that fund needs them (OJC and Matbia: expiry; Pledger: expiry and CVV; Donors Fund: a 3-digit CVV, no
+   expiry; the same rules as the web page, `fundCards.ts`). The parts are held encrypted between steps
+   (`donor_line_fund_put`, never in the call's answers), taken once (`donor_line_fund_take`), and sent straight to
+   Sola as the web page sends them (`grant:Recommendation` with the organization's Sola key); the answer is recorded
+   by `record_gateway_result`. A refusal is read out with the web page's friendly fund message, and the caller can try
+   again or pay another way. Recurring works as on the web page: Sola's token is kept and the recurring job bills it.
+   Charity cards aren't payment cards under PCI, so they don't go through `<Pay>`.
 8. **Card.** The gift is opened with the page's own rules (`begin_public_payment`, through `donor_line_begin`), then
    `<Pay chargeAmount="0" tokenType="payment-method">` takes the card on Twilio's PCI account and sends it to Stripe
    through the organization's Stripe Pay Connector. Twilio hands back only a Stripe PaymentMethod id (`pm_...`).
@@ -71,6 +81,19 @@ spoken answer; Stripe's own fee on each charge.
 - A one-time gift, a recurring gift (first charge today), a recurring gift starting later, and the next payment of a
   recurring gift billed by the recurring job.
 - A declined test card and a card that asks for verification.
+
+## Bank accounts (ACH) by phone: not offered
+
+Checked 2026-12-17 against Twilio's and Stripe's documentation; phone ACH through `<Pay>` to Stripe isn't clean today:
+- Twilio documents `paymentMethod="ach-debit"` for `<Pay>`, but not that its Stripe connector supports it, nor what
+  id would come back for a bank account.
+- Stripe only debits a **verified** bank account. Instant verification (Financial Connections) can't happen on a call,
+  and microdeposits take 1–2 business days, so the first debit couldn't happen during the call.
+- A phone (offline) ACH authorization needs its terms read to the donor and kept as evidence (Stripe asks for it in
+  disputes), plus a confirmation sent to the donor; Stripe's docs for offline mandate fields are thin.
+- Stripe lists off-session ACH (what recurring gifts need) as a private preview.
+To revisit: test the Stripe connector's ACH in Twilio test mode, or send bank donors to the web payment page (ACH there
+goes through Sola with the donor's consent).
 
 ## Known limits
 

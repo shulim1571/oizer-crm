@@ -61,7 +61,8 @@ export default function DonorLinePage() {
           are keyed in. Everything is read back before the card. The card is entered on Twilio's PCI account and goes straight to
           Stripe through your Stripe Pay Connector; FundBase gets back only Stripe's ids and charges them with your Stripe key (a
           recurring gift's card is kept at Stripe for the next payments). Card numbers never reach FundBase. The gift is recorded
-          like a web gift, marked "Phone donation line".
+          like a web gift, marked "Phone donation line". When the page takes charity cards (OJC, Pledger, Matbia, Donors Fund), the
+          caller can choose one instead and key it in; it goes straight to Sola, as on the web page. Bank accounts aren't taken by phone.
         </p>
         <p className="small">Twilio voice webhook for the number (HTTP POST): <code>{DONOR_LINE_WEBHOOK}</code></p>
         {s?.updated_at && <p className="muted small">Last changed {dateTime(s.updated_at)} by {s.updated_by}.</p>}

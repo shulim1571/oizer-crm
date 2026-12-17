@@ -16,7 +16,13 @@
 //
 // Card numbers, expiry dates and security codes never pass through here: Twilio sends them to Stripe. What's said on
 // the call (names, email) is kept in donor_line_calls, not in URLs, and isn't logged.
+import { FUND_NEEDS, fundCardMessage, fundCvvOk, fundCvvProblem } from './fundCards.ts';
 import { phoneGift } from './stripePay.ts';
+
+/** Sola, for charity (DAF) cards: the same gateway and request the web payment page uses. */
+export const SOLA_GATEWAY = 'https://x1.cardknox.com/gatewayjson';
+const SOLA_KEEP = ['xResult', 'xStatus', 'xError', 'xErrorCode', 'xRefNum', 'xAuthCode', 'xMaskedCardNumber', 'xCardType', 'xExp',
+  'xAvsResult', 'xCvvResult', 'xBatch', 'xAuthAmount', 'xToken'];
 
 export const MAX_PAY_TRIES = 3;
 export const PAGE = 'donate-line';
@@ -114,6 +120,8 @@ export interface State {
   amount?: number; cover?: boolean; recurring?: { frequency: string; count: number | null } | null;
   donor: Donor; custom: Record<string, string>; field?: number; heard?: string; tries?: number;
   gateway?: { id: string; total: number; kind: 'sale' | 'save'; token?: string }; pay_tries?: number;
+  /** What the campaign's page takes besides cards (Settings > Payments): charity cards by name. */
+  payments?: { daf: string[] }; method?: 'card' | 'daf'; program?: string;
 }
 export interface Deps {
   rpc: (name: string, args: Record<string, unknown>) => Promise<any>;
@@ -252,6 +260,7 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       const p = await loadPage(digits);
       if (!p) return ok(askCampaign("That campaign isn't taking donations by phone. "));
       s.campaign = digits; s.campaign_name = String(p.campaign?.name ?? ''); s.page = { page: p.page }; s.teams = (p.teams ?? []).slice(0, 9);
+      s.payments = { daf: Array.isArray(p.payments?.daf) ? (p.payments.daf as string[]).filter(x => FUND_NEEDS[x]) : [] };
       await put(o.org_id);
       if (s.teams!.length) {
         return ok(keys('team', `Campaign ${spell(digits)}, ${s.campaign_name}. To give to the whole campaign, press 0. `
@@ -267,6 +276,7 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
         const p = t ? await loadPage(t.id) : null;
         if (!t || !p) return ok(askCampaign("That isn't one of the teams. "));
         s.campaign = t.id; s.campaign_name = t.name; s.page = { page: p.page };
+        s.payments = { daf: Array.isArray(p.payments?.daf) ? (p.payments.daf as string[]).filter(x => FUND_NEEDS[x]) : [] };
       }
       await put(o.org_id);
       return ok(amountQuestion());
@@ -374,7 +384,26 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
         return ok(askCampaign("Let's start over. "));
       }
       if (digits !== '1') return ok(review(s));
-      return pay(s, o, call, deps, put, end);
+      return chooseMethod(s, o, call, deps, put, end);
+
+    // How to pay: a card through <Pay> to Stripe, or a charity card keyed in and sent to Sola.
+    case 'method':
+      if (digits === '1') return pay(s, o, call, deps, put, end);
+      if (digits === '2' && s.payments?.daf.length) return fundMenu(s, o, put);
+      return chooseMethod(s, o, call, deps, put, end, "That isn't one of the choices. ");
+
+    case 'fund': {
+      const program = s.payments?.daf[Number(digits) - 1];
+      if (!program) return fundMenu(s, o, put, "That isn't one of the choices. ");
+      s.program = program;
+      await put(o.org_id);
+      return ok(keys('fundcard', `Enter the ${program} card number, then press pound.`, { timeout: 15 }));
+    }
+
+    case 'fundcard':
+    case 'fundexp':
+    case 'fundcvv':
+      return fundStep(step, s, o, digits, call, deps, put, end);
 
     case 'paid':
       return paid(s, o, form, deps, put, end);
@@ -383,7 +412,7 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       return end(bye(await receipt(s, digits, deps)));
 
     case 'again':
-      if (digits === '1' && (s.pay_tries ?? 0) < MAX_PAY_TRIES) return pay(s, o, call, deps, put, end);
+      if (digits === '1' && (s.pay_tries ?? 0) < MAX_PAY_TRIES) return chooseMethod(s, o, call, deps, put, end);
       return end(bye('Thank you for calling. Goodbye.'));
   }
   return ok(askCampaign());
@@ -393,21 +422,146 @@ const donorFor = (s: State): Donor => ({
   ...s.donor, country: 'USA', address: [s.donor.street, s.donor.zip].filter(Boolean).join(', ') || undefined,
 });
 
+/** The gift, opened with the campaign page's rules and the way of paying. */
+const begin = (s: State, o: Org, call: string, deps: Deps, method: 'card' | 'daf', program: string | null = null) =>
+  deps.rpc('donor_line_begin_method', {
+    p_org: o.org_id, p_call: call, p_campaign: s.campaign, p_amount: s.amount, p_cover_fee: !!s.cover,
+    p_donor: donorFor(s), p_custom: s.custom, p_recurring: s.recurring ? { frequency: s.recurring.frequency, count: s.recurring.count } : null,
+    p_method: method, p_program: program,
+  }) as Promise<{ id: string; total: number; kind: 'sale' | 'save'; token?: string }>;
+
+/** How to pay. With no charity cards taken, straight to the card. */
+async function chooseMethod(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>, lead = ''): Promise<Reply> {
+  if (!s.payments?.daf.length) return pay(s, o, call, deps, put, end);
+  return ok(keys('method', `${lead}To pay by credit or debit card, press 1. To pay with a charity card, such as ${s.payments.daf.join(' or ')}, press 2.`, { digits: 1 }));
+}
+
+/** Which charity card; with only one, no question. */
+async function fundMenu(s: State, o: Org, put: (o: string | null) => Promise<unknown>, lead = ''): Promise<Reply> {
+  const list = s.payments?.daf ?? [];
+  if (list.length === 1) {
+    s.program = list[0];
+    await put(o.org_id);
+    return ok(keys('fundcard', `${lead}Enter the ${list[0]} card number, then press pound.`, { timeout: 15 }));
+  }
+  return ok(keys('fund', `${lead}${list.slice(0, 9).map((p, i) => `For ${p}, press ${i + 1}.`).join(' ')}`, { digits: 1 }));
+}
+
+/**
+ * A charity card's number, then its expiry and CVV when the fund asks for them (fundCards.ts). The parts are kept
+ * encrypted between steps (donor_line_fund_put), never in the call's answers, and taken once to send the gift.
+ */
+async function fundStep(step: string, s: State, o: Org, digits: string, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
+  const program = s.program ?? '';
+  const need = FUND_NEEDS[program];
+  if (!need) return chooseMethod(s, o, call, deps, put, end);
+  const again = async (next: string, prompt: string) => {
+    s.tries = (s.tries ?? 0) + 1;
+    await put(o.org_id);
+    if (s.tries >= 3) { await deps.rpc('donor_line_fund_take', { p_call: call }).catch(() => null); return end(bye('Sorry, we can\'t take that card by phone right now. Please call the office. Goodbye.')); }
+    return ok(keys(next, prompt, { timeout: 15 }));
+  };
+  const askExp = () => ok(keys('fundexp', `Enter the ${program} card's expiry date as four digits, two for the month and two for the year, then press pound.`, { timeout: 15 }));
+  const askCvv = () => ok(keys('fundcvv', `${fundCvvProblem(program).replace('Enter the CVV.', `Enter the ${program} card's CVV.`)} Then press pound.`, { timeout: 15 }));
+  if (step === 'fundcard') {
+    if (!/^\d{8,19}$/.test(digits)) return again('fundcard', `That isn't a ${program} card number. Enter the card number, then press pound.`);
+    await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { card: digits } });
+    s.tries = 0; await put(o.org_id);
+    return need.exp ? askExp() : need.cvv ? askCvv() : fundGift(s, o, call, deps, put, end);
+  }
+  if (step === 'fundexp') {
+    const m = /^(0[1-9]|1[0-2])(\d{2})$/.exec(digits);
+    if (!m) return again('fundexp', 'That isn\'t an expiry date. Enter it as four digits, for example 0 3 2 8 for March 2028, then press pound.');
+    await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { exp: digits } });
+    s.tries = 0; await put(o.org_id);
+    return need.cvv ? askCvv() : fundGift(s, o, call, deps, put, end);
+  }
+  if (!fundCvvOk(program, digits)) return again('fundcvv', `${fundCvvProblem(program)} Then press pound.`);
+  await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { cvv: digits } });
+  s.tries = 0; await put(o.org_id);
+  return fundGift(s, o, call, deps, put, end);
+}
+
+/** The charity card to Sola, as the web payment page sends it, and Sola's answer recorded the same way. */
+async function fundGift(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
+  const program = s.program ?? '';
+  const card = await deps.rpc('donor_line_fund_take', { p_call: call }) as { card?: string; exp?: string; cvv?: string } | null;
+  if (!card?.card) return fundMenu(s, o, put, 'Let\'s try that card again. ');
+  let g: { id: string; total: number; kind: 'sale' | 'save'; token?: string };
+  try {
+    g = await begin(s, o, call, deps, 'daf', program);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '';
+    return end(bye(`Sorry, we can't take this gift: ${msg || 'please call the office'}. Goodbye.`));
+  }
+  s.gateway = { id: g.id, total: Number(g.total), kind: g.kind, token: g.token };
+  s.pay_tries = (s.pay_tries ?? 0) + 1; s.method = 'daf';
+  await put(o.org_id);
+  let c: { invoice: string; amount: number; api_key: string; campaign_label: string | null };
+  try {
+    [c] = await deps.rpc('claim_gateway_request', { p_org: o.org_id, p_id: g.id });
+    if (!c?.api_key) throw new Error('no key');
+  } catch {
+    return end(bye('Charity cards can\'t be taken by phone right now. Please call the office. Goodbye.'));
+  }
+  const d = donorFor(s);
+  let result: Record<string, string> | null = null;
+  try {
+    const res = await deps.fetch(SOLA_GATEWAY, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({
+        xKey: c.api_key, xVersion: '5.0.0', xSoftwareName: 'Oizer CRM', xSoftwareVersion: '1.0',
+        xCommand: 'grant:Recommendation', xCardNum: card.card, xExp: card.exp || undefined, xCVV: card.cvv || undefined,
+        xAmount: Number(c.amount).toFixed(2), xInvoice: c.invoice,
+        xBillFirstName: d.first_name, xBillLastName: d.last_name, xBillPhone: d.phone, xEmail: d.email || undefined,
+        xBillStreet: d.street || undefined, xBillZip: d.zip || undefined, xBillCountry: 'US', xDescription: c.campaign_label ?? undefined,
+      }),
+    });
+    const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+    if (body && typeof body.xResult === 'string') result = Object.fromEntries(SOLA_KEEP.filter(k => body[k] != null).map(k => [k, String(body[k])]));
+  } catch {
+    result = null;
+  }
+  if (!result) return end(bye("We didn't hear back from the payment processor. Please don't give again yet: the office will confirm whether your gift went through. Goodbye."));
+  let r: Record<string, any>;
+  try {
+    r = await deps.rpc('record_gateway_result', { p_org: o.org_id, p_id: g.id, p_result: result });
+  } catch {
+    return end(bye(result.xResult === 'A' ? `Thank you. Your gift went through. Your confirmation number is ${spell(result.xRefNum ?? '')}. Goodbye.` : 'Please call the office to confirm your gift. Goodbye.'));
+  }
+  if (r.status !== 'approved') {
+    s.gateway = undefined;
+    await put(o.org_id);
+    const why = fundCardMessage(program, result).replace(' on this page', ' by phone');
+    return (s.pay_tries ?? 0) < MAX_PAY_TRIES
+      ? ok(say(why) + keys('again', 'To try again or pay another way, press 1. To end the call, press 2.', { digits: 1 }))
+      : end(bye(`${why} Goodbye.`));
+  }
+  const last4 = String(r.masked_card ?? '').slice(-4);
+  return thanked(s, o, put, end, `Your gift of ${money(Number(r.amount))} went through on your ${program} card${last4 ? ` ending in ${spell(last4)}` : ''}.`, String(r.ref_num ?? ''));
+}
+
+/** The thank-you, and a receipt offered as the web page offers one. */
+async function thanked(s: State, o: Org, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>, what: string, ref: string): Promise<Reply> {
+  const thanks = `Thank you. ${what} Your confirmation number is ${spell(ref)}.`;
+  if (!s.gateway?.token || (!s.donor.email && !s.donor.phone)) return end(bye(`${thanks} Goodbye.`));
+  await put(o.org_id);
+  return { status: 200, body: twimlDoc(say(thanks)
+    + keys('receipt', `To get a receipt ${s.donor.email ? 'by email' : 'by text message'}, press 1. Otherwise, press 2.`, { digits: 1 })) };
+}
+
 /** The gift is opened with the campaign page's rules, then <Pay> takes the card. */
 async function pay(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
   let g: { id: string; total: number; kind: 'sale' | 'save'; token?: string };
   try {
-    g = await deps.rpc('donor_line_begin', {
-      p_org: o.org_id, p_call: call, p_campaign: s.campaign, p_amount: s.amount, p_cover_fee: !!s.cover,
-      p_donor: donorFor(s), p_custom: s.custom, p_recurring: s.recurring ? { frequency: s.recurring.frequency, count: s.recurring.count } : null,
-    });
+    g = await begin(s, o, call, deps, 'card');
   } catch (e) {
     // The page's own message (a minimum, a required question, too many attempts) is safe to read out.
     const msg = e instanceof Error ? e.message : '';
     return end({ status: 200, body: twimlDoc(say(`Sorry, we can't take this gift: ${msg || 'please call the office'}. Goodbye.`) + '<Hangup/>') });
   }
   s.gateway = { id: g.id, total: Number(g.total), kind: g.kind, token: g.token };
-  s.pay_tries = (s.pay_tries ?? 0) + 1;
+  s.pay_tries = (s.pay_tries ?? 0) + 1; s.method = 'card';
   await put(o.org_id);
   const lead = g.kind === 'save'
     ? 'Your card will be saved now, and charged on the start date.'
@@ -468,12 +622,8 @@ async function paid(s: State, o: Org, form: URLSearchParams, deps: Deps, put: (o
   const what = g.kind === 'save'
     ? `Your card ending in ${spell(last4)} is saved, and your first gift will be charged on the start date.`
     : `Your gift of ${money(Number(r.amount))} went through on your card ending in ${spell(last4)}.`;
-  const thanks = `Thank you. ${what} Your confirmation number is ${spell(String(r.ref_num ?? ''))}.`;
-  if (!g.token || (!s.donor.email && !s.donor.phone)) return end(bye(`${thanks} Goodbye.`));
   // A receipt, as the web page's "Send me a receipt" asks for one: by email when given, else by text.
-  await put(o.org_id);
-  return { status: 200, body: twimlDoc(say(thanks)
-    + keys('receipt', `To get a receipt ${s.donor.email ? 'by email' : 'by text message'}, press 1. Otherwise, press 2.`, { digits: 1 })) };
+  return thanked(s, o, put, end, what, String(r.ref_num ?? ''));
 }
 
 /** The receipt request, the same one the web page sends. */

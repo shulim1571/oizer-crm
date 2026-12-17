@@ -133,4 +133,50 @@ describe('donor phone line', () => {
     await expect(svc(db, `select public.donor_line_begin($1, $2, '1001', 36, false, $3, '{}', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).rejects.toThrow(/isn't taking donations/);
 
   });
+
+  // Charity (DAF) cards by phone (Shulim, 2026-12-17).
+  it('holds a charity card encrypted between keypad steps, reads it once, and never in the call\'s answers', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{"amount": 36}')`, [CALL, OIZER]);
+    await svc(db, `select public.donor_line_fund_put($1, '{"card": "6599973975864259"}')`, [CALL]);
+    await svc(db, `select public.donor_line_fund_put($1, '{"exp": "0329", "cvv": "123"}')`, [CALL]);
+    const [raw] = (await db.query<{ f: Uint8Array }>(`select fund_card f from public.donor_line_calls where call_sid = $1`, [CALL])).rows;
+    expect(Buffer.from(raw.f).toString()).not.toContain('6599973975864259');
+    expect(JSON.stringify((await svc(db, `select public.donor_line_get($1) g`, [CALL])).g)).not.toContain('6599973975864259');
+    // The state keeps going without touching the card.
+    await svc(db, `select public.donor_line_put($1, $2, null, '{"amount": 50}')`, [CALL, OIZER]);
+    expect((await svc(db, `select public.donor_line_fund_take($1) c`, [CALL])).c).toEqual({ card: '6599973975864259', exp: '0329', cvv: '123' });
+    expect((await svc(db, `select public.donor_line_fund_take($1) c`, [CALL])).c).toBeNull();   // once
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select public.donor_line_fund_take($1)`, [CALL])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.donor_line_fund_put($1, '{}')`, [CALL])).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it('a charity card gift follows the funds the organization takes and is recorded like a web one, recurring too', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    const begin = (program: string, recurring: object | null = null) =>
+      svc(db, `select public.donor_line_begin_method($1, $2, '1001', 50, false, $3, '{}', $4, 'daf', $5) r`, [OIZER, CALL, JSON.stringify(DONOR), recurring && JSON.stringify(recurring), program]).then(x => x.r);
+    await expect(begin('Pledger')).rejects.toThrow(/doesn't take that fund/);
+    await sql(db, `select public.save_payment_options(false, '{Pledger,OJC}', null)`);
+    await expect(svc(db, `select public.donor_line_begin_method($1, $2, '1001', 50, false, $3, '{}', null, 'ach', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).rejects.toThrow(/Choose how to pay/);
+    const g = await begin('Pledger', { frequency: 'monthly' });
+    const [t] = (await db.query<Record<string, any>>(`select method, daf_program, requested_email from public.gateway_transactions where id = $1`, [g.id])).rows;
+    expect(t).toEqual({ method: 'daf', daf_program: 'Pledger', requested_email: 'Phone donation line' });
+    const claim = await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, g.id]);
+    expect(claim.api_key).toBe('api_secret');   // the organization's Sola key (sample)
+    const r = (await svc(db, `select public.record_gateway_result($1, $2, $3) r`, [OIZER, g.id,
+      JSON.stringify({ xResult: 'A', xRefNum: 'SOLA77', xToken: 'sola-daf-token-sample', xMaskedCardNumber: '6xxxxxxxxxxx4259', xCardType: 'Pledger' })])).r;
+    expect(r).toMatchObject({ status: 'approved' });
+    const [d] = (await db.query<Record<string, any>>(`select payment_method, created_by, status from public.donations where id = $1`, [r.donation_id])).rows;
+    expect(d).toMatchObject({ created_by: 'Phone donation line', status: 'completed' });
+    expect(d.payment_method).toMatch(/Pledger/);
+    // Recurring: the fund card's Sola token is kept, and the recurring job bills it through Sola as for the web page.
+    const [rec] = (await db.query<Record<string, any>>(`select status from public.recurring_donations where id = $1`, [r.recurring_id])).rows;
+    expect(rec.status).toBe('active');
+    const [card] = (await db.query<{ m: string; p: string }>(`select method m, daf_program p from public.donor_cards where id = $1`, [r.card_id])).rows;
+    expect(card).toEqual({ m: 'daf', p: 'Pledger' });
+  });
 });
+

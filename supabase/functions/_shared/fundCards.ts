@@ -1,5 +1,11 @@
 // Fund (DAF) cards: OJC, Pledger, Matbia, Donors Fund. Shared by the give, payments and recurring-charges functions.
 
+/** What each fund asks for, as on the organization's payment page (the same table the give, payments and
+ *  recurring-charges functions keep). Donors Fund can also sign in by email and PIN on the web page. */
+export const FUND_NEEDS: Record<string, { exp: boolean; cvv: boolean }> = {
+  OJC: { exp: true, cvv: false }, Pledger: { exp: true, cvv: true }, Matbia: { exp: true, cvv: false }, 'Donors Fund': { exp: false, cvv: true },
+};
+
 /** CVV digits each fund takes. Sola refuses a 4-digit Donors Fund CVV ("Invalid CVV Length (4)", 2026-11-11). */
 export const FUND_CVV: Record<string, RegExp> = { 'Donors Fund': /^\d{3}$/ };
 export const fundCvvOk = (program: string | undefined, cvv: string | undefined) => (FUND_CVV[program ?? ''] ?? /^\d{3,4}$/).test(cvv ?? '');
