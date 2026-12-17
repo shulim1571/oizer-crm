@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { chargeSaved, form, phoneGift } from './stripePay.ts';
+import { chargeSaved, form, phoneGift, reverse } from './stripePay.ts';
 
 // Stripe for the donor phone line (Shulim, 2026-12-16). Sample data only: made-up keys and ids.
 const KEY = 'sk_test_SAMPLEsample0000';
@@ -68,5 +68,99 @@ describe('Stripe for the phone line', () => {
     expect(job).toContain("if (c.card_token?.startsWith('stripe:')) {");
     expect(job).toContain("await rpc('stripe_idempotency_key', { p_org: c.org_id, p_id: c.id })");
     expect(job).toContain("const res = await fetch(GATEWAY, {");   // Sola cards unchanged
+  });
+});
+
+// Void and refund from FundBase (Shulim, 2026-12-17): the donation's own Void and Refund, sent to Stripe.
+function stripe2(answers: Record<string, { status: number; body: any } | undefined>) {
+  const sent: { method: string; path: string; key?: string; auth: string; body: Record<string, string> }[] = [];
+  const f = (async (url: string, init: any = {}) => {
+    const path = url.replace('https://api.stripe.com/v1/', '');
+    const method = init.method ?? 'GET';
+    sent.push({ method, path, key: init.headers?.['Idempotency-Key'], auth: init.headers?.Authorization, body: init.body ? Object.fromEntries(init.body) : {} });
+    const a = answers[`${method} ${path}`];
+    if (!a) throw new Error(`unexpected ${method} ${path}`);
+    return new Response(JSON.stringify(a.body), { status: a.status });
+  }) as unknown as typeof fetch;
+  return { f, sent };
+}
+const CHARGED = { status: 200, body: { id: 'pi_Sample1', status: 'succeeded', amount: 5000 } };
+
+describe('Stripe void and refund', () => {
+  it('a full refund refunds the whole charge (no amount), keyed by the reversal\'s invoice, with the org\'s key', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': CHARGED, 'POST refunds': { status: 200, body: { id: 're_1', status: 'succeeded', amount: 5000 } } });
+    expect(await reverse(s.f, KEY, { kind: 'refund', invoice: 'INV-R1', ref: 'pi_Sample1' })).toEqual({ xResult: 'A', xRefNum: 're_1', xAuthAmount: '50.00' });
+    expect(s.sent.map(x => `${x.method} ${x.path}`)).toEqual(['GET payment_intents/pi_Sample1', 'POST refunds']);
+    expect(s.sent.every(x => x.auth === `Bearer ${KEY}`)).toBe(true);
+    expect(s.sent[1].key).toBe('INV-R1-refund');
+    expect(s.sent[1].body).toMatchObject({ payment_intent: 'pi_Sample1', reason: 'requested_by_customer', 'metadata[invoice]': 'INV-R1' });
+    expect(s.sent[1].body.amount).toBeUndefined();
+  });
+
+  it('a part refund sends the amount in cents', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': CHARGED, 'POST refunds': { status: 200, body: { id: 're_2', status: 'pending', amount: 1250 } } });
+    expect(await reverse(s.f, KEY, { kind: 'refund', invoice: 'INV-R2', ref: 'pi_Sample1', amount: 12.5 })).toEqual({ xResult: 'A', xRefNum: 're_2', xAuthAmount: '12.50' });
+    expect(s.sent[1].body.amount).toBe('1250');
+  });
+
+  it('a void of a captured charge refunds all of it; an amount is ignored for a void', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': CHARGED, 'POST refunds': { status: 200, body: { id: 're_3', status: 'succeeded', amount: 5000 } } });
+    expect(await reverse(s.f, KEY, { kind: 'void', invoice: 'INV-V1', ref: 'pi_Sample1', amount: 10 })).toMatchObject({ xResult: 'A', xRefNum: 're_3' });
+    expect(s.sent[1].body.amount).toBeUndefined();
+    expect(s.sent[1].body['metadata[source]']).toBe('FundBase void');
+  });
+
+  it('a charge not captured yet is cancelled, not refunded', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': { status: 200, body: { id: 'pi_Sample1', status: 'requires_capture' } },
+      'POST payment_intents/pi_Sample1/cancel': { status: 200, body: { id: 'pi_Sample1', status: 'canceled' } } });
+    expect(await reverse(s.f, KEY, { kind: 'void', invoice: 'INV-V2', ref: 'pi_Sample1' })).toEqual({ xResult: 'A', xRefNum: 'pi_Sample1' });
+    expect(s.sent[1].key).toBe('INV-V2-cancel');
+    expect(s.sent.some(x => x.path === 'refunds')).toBe(false);
+  });
+
+  it('a part refund of an uncaptured charge is refused without calling Stripe again', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': { status: 200, body: { id: 'pi_Sample1', status: 'requires_capture' } } });
+    expect(await reverse(s.f, KEY, { kind: 'refund', invoice: 'I', ref: 'pi_Sample1', amount: 5 })).toMatchObject({ xResult: 'E' });
+    expect(s.sent).toHaveLength(1);
+  });
+
+  it('Stripe refusing the refund (already refunded, too much) is an error with Stripe\'s message; nothing is recorded as approved', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': CHARGED,
+      'POST refunds': { status: 400, body: { error: { type: 'invalid_request_error', code: 'charge_already_refunded', message: 'Charge pi_Sample1 has already been refunded.' } } } });
+    expect(await reverse(s.f, KEY, { kind: 'refund', invoice: 'I', ref: 'pi_Sample1' }))
+      .toEqual({ xResult: 'E', xError: 'Charge pi_Sample1 has already been refunded.', xErrorCode: 'charge_already_refunded' });
+  });
+
+  it('a failed refund is a decline; a cancelled or unknown charge is an error', async () => {
+    let s = stripe2({ 'GET payment_intents/pi_Sample1': CHARGED, 'POST refunds': { status: 200, body: { id: 're_4', status: 'failed', failure_reason: 'expired_or_canceled_card', amount: 5000 } } });
+    expect(await reverse(s.f, KEY, { kind: 'refund', invoice: 'I', ref: 'pi_Sample1' })).toMatchObject({ xResult: 'D', xRefNum: 're_4' });
+    s = stripe2({ 'GET payment_intents/pi_Sample1': { status: 200, body: { id: 'pi_Sample1', status: 'canceled' } } });
+    expect(await reverse(s.f, KEY, { kind: 'void', invoice: 'I', ref: 'pi_Sample1' })).toMatchObject({ xResult: 'E', xError: 'This charge was already cancelled at Stripe' });
+    s = stripe2({ 'GET payment_intents/pi_Sample1': { status: 404, body: { error: { type: 'invalid_request_error', message: 'No such payment_intent' } } } });
+    expect(await reverse(s.f, KEY, { kind: 'void', invoice: 'I', ref: 'pi_Sample1' })).toMatchObject({ xResult: 'E' });
+    s = stripe2({});
+    expect(await reverse(s.f, KEY, { kind: 'void', invoice: 'I', ref: '10049922831' })).toMatchObject({ xResult: 'E' });
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it('no answer from Stripe throws (the reversal stays pending, never recorded as declined)', async () => {
+    const s = stripe2({ 'GET payment_intents/pi_Sample1': CHARGED, 'POST refunds': { status: 503, body: { error: {} } } });
+    await expect(reverse(s.f, KEY, { kind: 'refund', invoice: 'I', ref: 'pi_Sample1' })).rejects.toThrow();
+  });
+});
+
+describe('payments function routing (source check)', () => {
+  const src = readFileSync(new URL('../payments/index.ts', import.meta.url), 'utf8');
+  it('voids and refunds try Stripe first, with the org\'s Stripe key, and record through record_stripe_reversal', () => {
+    const stripeAt = src.indexOf("rpc('claim_stripe_reversal'");
+    const solaAt = src.indexOf("rpc('claim_gateway_request'");
+    expect(stripeAt).toBeGreaterThan(0);
+    expect(stripeAt).toBeLessThan(solaAt);
+    expect(src).toContain("rpc('org_stripe_key'");
+    expect(src).toContain("rpc('record_stripe_reversal'");
+    expect(src).not.toMatch(/sk_(live|test)_/);
+  });
+  it('a card kept by the phone line is charged at Stripe, never sent to Sola', () => {
+    expect(src).toMatch(/card_token\.startsWith\('stripe:'\)[\s\S]*chargeSaved\([\s\S]*if \(!c\?\.api_key\)/);
   });
 });

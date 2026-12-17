@@ -113,3 +113,45 @@ export async function chargeSaved(f: Fetch, secret: string, token: string, g: Om
   if (!p.ok) return refused(p.status, p.body);
   return intent(p.body);
 }
+
+/** A Stripe GET (no idempotency key needed). Throws like call() when nothing is known. */
+async function read(f: Fetch, secret: string, path: string): Promise<{ ok: boolean; status: number; body: any }> {
+  const res = await f(`${STRIPE_API}/${path}`, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(30000) });
+  const body = await res.json().catch(() => null);
+  if (res.status >= 500 || !body) throw new Error(`stripe ${path}: ${res.status}`);
+  return { ok: res.ok, status: res.status, body };
+}
+
+export const PI_ID = /^pi_[A-Za-z0-9]+$/;
+export interface Reversal { kind: 'void' | 'refund'; invoice: string; ref: string; amount?: number | null }
+
+/**
+ * A void or refund from FundBase's own Void and Refund actions, for a gift charged through Stripe (the PaymentIntent
+ * in `ref`):
+ *  - a charge not captured yet is cancelled (nothing is taken from the card);
+ *  - otherwise Stripe refunds it: the whole charge for a void or a full refund (Stripe refunds what's left of it, as
+ *    Sola's cc:voidrefund does), or `amount` for part of it.
+ * The idempotency key is the reversal's own invoice, so a resent request never refunds twice.
+ */
+export async function reverse(f: Fetch, secret: string, r: Reversal): Promise<Result> {
+  if (!PI_ID.test(r.ref)) return { xResult: 'E', xError: 'This payment has no Stripe charge to reverse' };
+  const pi = await read(f, secret, `payment_intents/${r.ref}`);
+  if (!pi.ok) return refused(pi.status, pi.body);
+  const status = String(pi.body.status ?? '');
+  // Not captured (or never completed): nothing was taken, so the charge is cancelled.
+  if (['requires_capture', 'requires_confirmation', 'requires_payment_method', 'requires_action'].includes(status)) {
+    if (r.amount) return { xResult: 'E', xError: 'This charge hasn\'t been taken yet, so it can only be voided in full' };
+    const c = await call(f, secret, `payment_intents/${r.ref}/cancel`, { cancellation_reason: 'requested_by_customer' }, `${r.invoice}-cancel`);
+    if (!c.ok) return refused(c.status, c.body);
+    return c.body.status === 'canceled' ? { xResult: 'A', xRefNum: String(c.body.id) } : { xResult: 'E', xError: `Stripe didn't cancel the charge (${c.body.status})` };
+  }
+  if (status !== 'succeeded') return { xResult: 'E', xError: status === 'canceled' ? 'This charge was already cancelled at Stripe' : `This charge can't be reversed yet (Stripe says ${status})` };
+  const x = await call(f, secret, 'refunds', {
+    payment_intent: r.ref, ...(r.kind === 'refund' && r.amount ? { amount: cents(r.amount) } : {}),
+    reason: 'requested_by_customer', metadata: { invoice: r.invoice, source: r.kind === 'void' ? 'FundBase void' : 'FundBase refund' },
+  }, `${r.invoice}-refund`);
+  if (!x.ok) return { ...refused(x.status, x.body), xResult: 'E' };
+  // A card refund is usually "succeeded" at once, or "pending" while the bank takes it: either way Stripe has it.
+  if (['succeeded', 'pending'].includes(String(x.body.status))) return { xResult: 'A', xRefNum: String(x.body.id), xAuthAmount: (Number(x.body.amount) / 100).toFixed(2) };
+  return { xResult: 'D', xRefNum: String(x.body.id), xError: `Stripe couldn't refund it (${x.body.failure_reason ?? x.body.status})` };
+}

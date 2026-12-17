@@ -178,5 +178,80 @@ describe('donor phone line', () => {
     const [card] = (await db.query<{ m: string; p: string }>(`select method m, daf_program p from public.donor_cards where id = $1`, [r.card_id])).rows;
     expect(card).toEqual({ m: 'daf', p: 'Pledger' });
   });
-});
 
+  // Void and refund through Stripe from FundBase's own actions (Shulim, 2026-12-17).
+  const stripeGift = async (recurring: object | null = null) => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    const g = (await svc(db, `select public.donor_line_begin($1, $2, '1001', 50, false, $3, '{}', $4) r`, [OIZER, CALL, JSON.stringify(DONOR), recurring && JSON.stringify(recurring)])).r;
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id]);
+    return (await svc(db, `select public.record_gateway_result($1, $2, $3) r`, [OIZER, g.id,
+      JSON.stringify({ xResult: 'A', xRefNum: 'pi_Sample1', xMaskedCardNumber: 'xxxxxxxxxxxx1111', xCardType: 'Visa', xExp: '1230',
+                       ...(recurring ? { xToken: 'stripe:cus_Sample1:pm_SampleCard1' } : {}) })])).r;
+  };
+  const reversal = (donation: string, kind: 'void' | 'refund', amount: number | null = null) =>
+    rows<{ id: string }>(db, ADMIN, `select public.begin_card_reversal($1, $2, $3) id`, [donation, kind, amount]).then(x => x[0].id);
+  const donation = async (id: string) => (await db.query<Record<string, any>>(`select status, reversal_reason, reversal_notes from public.donations where id = $1`, [id])).rows[0];
+
+  it('a Stripe gift is refunded in part, then in full, from FundBase: sent to Stripe once, and its notes say Stripe', async () => {
+    const r = await stripeGift();
+    const id1 = await reversal(r.donation_id, 'refund', 10);
+    expect(await svc(db, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, id1]))
+      .toEqual({ kind: 'refund', invoice: expect.any(String), amount: '10.00', original_ref: 'pi_Sample1' });
+    // Claimed: it can't be sent again, to Stripe or to Sola.
+    expect(await svc(db, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, id1])).toBeUndefined();
+    await expect(svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, id1])).rejects.toThrow(/already sent/);
+    const t1 = (await svc(db, `select public.record_stripe_reversal($1, $2, $3) r`, [OIZER, id1, JSON.stringify({ xResult: 'A', xRefNum: 're_Sample1', xAuthAmount: '10.00' })])).r;
+    expect(t1).toMatchObject({ status: 'approved', ref_num: 're_Sample1', kind: 'refund' });
+    const [part] = (await db.query<Record<string, any>>(`select amount, notes, status from public.donations where refund_of = $1`, [r.donation_id])).rows;
+    expect(part).toEqual({ amount: '-10.00', status: 'completed', notes: `Partial refund of ${r.donation_id} · Refunded at Stripe, ref re_Sample1` });
+    expect((await donation(r.donation_id)).status).toBe('completed');
+    // The rest.
+    const id2 = await reversal(r.donation_id, 'refund');
+    expect((await svc(db, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, id2])).amount).toBe('40.00');
+    await svc(db, `select public.record_stripe_reversal($1, $2, $3) r`, [OIZER, id2, JSON.stringify({ xResult: 'A', xRefNum: 're_Sample2' })]);
+    expect(await donation(r.donation_id)).toMatchObject({ status: 'refunded', reversal_reason: 'Refunded at Stripe, ref re_Sample2' });
+  });
+
+  it('a Stripe gift is voided from FundBase; a Stripe refusal changes nothing', async () => {
+    const r = await stripeGift();
+    const no = await reversal(r.donation_id, 'void');
+    await svc(db, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, no]);
+    expect((await svc(db, `select public.record_stripe_reversal($1, $2, $3) r`, [OIZER, no, JSON.stringify({ xResult: 'E', xError: 'Charge pi_Sample1 has already been refunded.' })])).r)
+      .toMatchObject({ status: 'error' });
+    expect((await donation(r.donation_id)).status).toBe('completed');
+    const id = await reversal(r.donation_id, 'void');
+    await svc(db, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, id]);
+    await svc(db, `select public.record_stripe_reversal($1, $2, $3) r`, [OIZER, id, JSON.stringify({ xResult: 'A', xRefNum: 're_Sample3' })]);
+    expect(await donation(r.donation_id)).toEqual({ status: 'voided', reversal_reason: 'Voided at Stripe', reversal_notes: 'Stripe ref re_Sample3' });
+  });
+
+  it('a Sola gift is left to Sola: the Stripe claim passes it by without marking it sent', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    const g = (await svc(db, `select public.donor_line_begin_method($1, $2, '1001', 50, false, $3, '{}', null, 'card', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).r;
+    await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, g.id]);
+    const r = (await svc(db, `select public.record_gateway_result($1, $2, $3) r`, [OIZER, g.id, JSON.stringify({ xResult: 'A', xRefNum: '10049922831' })])).r;
+    const id = await reversal(r.donation_id, 'refund');
+    expect(await svc(db, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, id])).toBeUndefined();
+    expect((await db.query<Record<string, any>>(`select attempted_at from public.gateway_transactions where id = $1`, [id])).rows[0].attempted_at).toBeNull();
+    await expect(svc(db, `select public.record_stripe_reversal($1, $2, '{"xResult":"A"}') r`, [OIZER, id])).rejects.toThrow(/Not a Stripe void or refund/);
+    expect((await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, id])).original_ref).toBe('10049922831');
+  });
+
+  it('the Stripe reversal helpers are for the server only', async () => {
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select * from public.claim_stripe_reversal($1, $2)`, [OIZER, '00000000-0000-4000-8000-000000000099'])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.record_stripe_reversal($1, $2, '{}')`, [OIZER, '00000000-0000-4000-8000-000000000099'])).rejects.toThrow(/permission denied/);
+    }
+  });
+
+  it('a cancelled Stripe recurring gift is never billed again', async () => {
+    const r = await stripeGift({ frequency: 'monthly' });
+    await db.query(`update public.recurring_donations set next_charge = current_date - 1 where id = $1`, [r.recurring_id]);
+    await sql(db, `select public.set_recurring_status($1, 'cancel', 'Sample: donor asked')`, [r.recurring_id]);
+    expect(await rows(db, 'service_role', `select * from public.claim_recurring_charges(5)`)).toEqual([]);
+    const [rec] = (await db.query<Record<string, any>>(`select status, next_charge from public.recurring_donations where id = $1`, [r.recurring_id])).rows;
+    expect(rec).toEqual({ status: 'cancelled', next_charge: null });
+  });
+});

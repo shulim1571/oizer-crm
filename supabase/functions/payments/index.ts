@@ -1,11 +1,14 @@
 // Charges, saves, voids and refunds through Sola Payments with the organization's own API key: cards, bank
-// accounts (ACH) and DAF cards. Called by a signed-in admin from the portal; JWT verification stays on. The
-// admin's request is checked and recorded by the database as them first, then this function, which alone can
-// read the key, talks to Sola and records the answer. Card numbers arrive only as iFields single-use tokens;
+// accounts (ACH) and DAF cards. Gifts the donor phone line charged through Stripe are voided, refunded and charged
+// again (a kept card) at Stripe with the organization's Stripe key instead (_shared/stripePay.ts).
+// Called by a signed-in admin from the portal; JWT verification stays on. The admin's request is checked and
+// recorded by the database as them first, then this function, which alone can read the key, talks to Sola and
+// records the answer. Card numbers arrive only as iFields single-use tokens;
 // bank and DAF numbers pass through to Sola and are never stored.
 
 import { fundCvvOk, fundCvvProblem } from '../_shared/fundCards.ts';
 import { apiHeaders } from '../_shared/keys.ts';
+import { chargeSaved, reverse } from '../_shared/stripePay.ts';
 const url = Deno.env.get('SUPABASE_URL')!;
 const GATEWAY = 'https://x1.cardknox.com/gatewayjson';
 
@@ -147,12 +150,58 @@ Deno.serve(async req => {
   } catch (e) {
     return reply({ error: e instanceof Error ? e.message : String(e) });
   }
+  // 2a. A gift charged through Stripe (the donor phone line: its charge is a PaymentIntent, pi_...) is voided or
+  // refunded at Stripe with the organization's Stripe key, and recorded like Sola's answer.
+  if (b.action === 'void' || b.action === 'refund') {
+    let s: Record<string, any> | undefined;
+    try {
+      [s] = await rpc('claim_stripe_reversal', { p_org: b.org, p_id: id }, null);
+    } catch (e) {
+      return reply({ error: e instanceof Error ? e.message : String(e) });
+    }
+    if (s) {
+      let result: Record<string, string>;
+      try {
+        const secret = await rpc('org_stripe_key', { p_org: b.org }, null) as string | null;
+        result = secret
+          ? await reverse(fetch, secret, { kind: s.kind, invoice: s.invoice, ref: s.original_ref, amount: s.kind === 'refund' && b.amount ? Number(s.amount) : null })
+          : { xResult: 'E', xError: 'The Stripe key is missing (Settings > Messaging > Donor Phone Line)' };
+      } catch {
+        // The answer was lost. The transaction stays pending; check it in Stripe before trying again.
+        return reply({ error: 'No answer from Stripe. Check the payment in Stripe before trying again.', pending: true, id });
+      }
+      try {
+        const g = await rpc('record_stripe_reversal', { p_org: b.org, p_id: id, p_result: kept(result) }, null);
+        return reply({ transaction: g });
+      } catch (e) {
+        return reply({ error: `Stripe answered ${result.xResult} (ref ${result.xRefNum ?? '?'}), but saving it failed: ${e instanceof Error ? e.message : e}`, id });
+      }
+    }
+  }
+
   // 2. Only this function can read the organization's key.
   let c: Record<string, any>;
   try {
     [c] = await rpc('claim_gateway_request', { p_org: b.org, p_id: id }, null);
   } catch (e) {
     return reply({ error: e instanceof Error ? e.message : String(e) });
+  }
+  // A card kept by the donor phone line ("stripe:<customer>:<payment method>") is charged at Stripe, not Sola.
+  if (c?.kind === 'sale' && typeof c.card_token === 'string' && c.card_token.startsWith('stripe:')) {
+    let result: Record<string, string>;
+    try {
+      const secret = await rpc('org_stripe_key', { p_org: b.org }, null) as string | null;
+      result = secret
+        ? await chargeSaved(fetch, secret, c.card_token, { amount: Number(c.amount), invoice: c.invoice, description: c.campaign_label }, c.invoice)
+        : { xResult: 'E', xError: 'The Stripe key is missing (Settings > Messaging > Donor Phone Line)' };
+    } catch {
+      return reply({ error: 'No answer from Stripe. Check the payment in Stripe before trying again.', pending: true, id });
+    }
+    try {
+      return reply({ transaction: await rpc('record_gateway_result', { p_org: b.org, p_id: id, p_result: kept(result) }, null) });
+    } catch (e) {
+      return reply({ error: `Stripe answered ${result.xResult} (ref ${result.xRefNum ?? '?'}), but saving it failed: ${e instanceof Error ? e.message : e}`, id });
+    }
   }
   if (!c?.api_key) return reply({ error: 'The Sola API key is missing' });
 

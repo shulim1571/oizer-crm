@@ -53,12 +53,40 @@ Not deployed, migration not applied: the Stripe account isn't connected in Twili
 Card data never reaches FundBase: only Stripe's ids and the card's brand, last four and expiry. If Stripe's answer
 doesn't come back, nothing is recorded as declined: the attempt stays sent, and the office checks it in Stripe.
 
+## Voids, refunds and cancelling (from FundBase)
+
+A phone gift is voided or refunded from the donation in FundBase, like a web gift: the panel says **Stripe** and the
+buttons **Void at Stripe** and **Refund at Stripe** (a gift is Stripe's when its charge's reference is a PaymentIntent,
+`pi_...`). Nobody needs Stripe's dashboard.
+- `begin_card_reversal` checks and records the request as the admin, exactly as for Sola (admins only, a completed
+  payment, no void after a part refund, a part refund only up to what's left).
+- The `payments` function then claims it with `claim_stripe_reversal` (marked as sent, so it can't be sent twice, to
+  Stripe or to Sola; a Sola gift's reversal is passed by and goes to Sola as before) and calls Stripe with the
+  organization's Stripe key:
+  - **Void**: a charge not captured yet is cancelled; a captured one (phone gifts are captured at once) is refunded in
+    full, as Sola's `cc:voidrefund` does. The donation becomes voided.
+  - **Refund**: all of it (Stripe refunds what's left of the charge), or part (the amount, in cents). A part refund is
+    its own negative donation, as for Sola.
+  - Every call has an idempotency key from the reversal's own invoice (`<invoice>-refund` / `<invoice>-cancel`), so a
+    resent request never refunds twice.
+- Stripe's answer is recorded by `record_stripe_reversal`: `record_gateway_result` as for Sola, then the donation's
+  notes say "Voided at Stripe" / "Refunded at Stripe, ref re_..." (in the same transaction). A refusal (already
+  refunded, more than is left) is shown with Stripe's message and changes nothing. If Stripe's answer doesn't come back,
+  the reversal stays pending and the office checks it in Stripe before trying again.
+- A charge made later on a kept phone card (Charge on the donor's saved card) also goes to Stripe, never to Sola.
+
+**Cancelling a recurring gift** (Recurring > Cancel) sets the schedule to cancelled with no next date; the recurring job
+only bills active schedules, so nothing more is charged. Pausing works the same way until it's resumed. The card stays
+on the Stripe customer, as a Sola token stays at Sola: FundBase charges it only for an active schedule or when the
+office charges it, and deleting the saved card in FundBase ends any schedule it pays for. It isn't detached at Stripe
+(that would need a call from the server when a card is deleted; it can be added if wanted).
+
 ## What each organization needs
 
 | Where | What |
 |---|---|
 | Twilio, PCI account ("Fundbase PCI") | PCI Mode on (it is). The number donors call (+18456134801). Account SID and Auth Token. A Stripe Pay Connector connected to the organization's Stripe account. |
-| Stripe | The account the connector is connected to. Its secret key, or a restricted key that can write Customers, PaymentIntents and SetupIntents. |
+| Stripe | The account the connector is connected to. Its secret key, or a restricted key that can write Customers, PaymentIntents, SetupIntents and Refunds. |
 | FundBase | Settings > Messaging > **Donor Phone Line** (Super Admin): number, organization code (only if shared), largest phone gift (default $5,000), Twilio SID and token, Stripe secret key and the Pay Connector's name. The Stripe key and connector name are kept in `integration_keys` with the organization's other keys; secrets are encrypted and the page only shows whether they're set (and test or live mode). |
 
 Costs to know: Twilio about $0.10–$0.15 per card captured (`<Pay>`), plus voice minutes and speech recognition on each
@@ -81,6 +109,7 @@ spoken answer; Stripe's own fee on each charge.
 - A one-time gift, a recurring gift (first charge today), a recurring gift starting later, and the next payment of a
   recurring gift billed by the recurring job.
 - A declined test card and a card that asks for verification.
+- A void, a part refund and a full refund from the donation in FundBase, and cancelling a recurring gift.
 
 ## Bank accounts (ACH) by phone: not offered
 
@@ -97,8 +126,6 @@ goes through Sola with the donor's consent).
 
 ## Known limits
 
-- Refunds and voids of phone gifts are done in Stripe's dashboard for now: the donation's Refund and Void actions send
-  to Sola, which doesn't know Stripe's ids, so they fail without moving money.
 - The phone line uses the campaign page's rules, which need the page to be taking card donations (Settings > Payments).
 - The recurring job picks up schedules for organizations with card processing set up (as before).
 
@@ -114,6 +141,8 @@ goes through Sola with the donor's consent).
 
 ## Deploying (when approved)
 
-Apply `supabase/migrations/20261222010800_donor_phone_line.sql`; deploy the `donate-line` function with
-`--no-verify-jwt`, and redeploy `recurring-charges` (it now bills kept Stripe cards); deploy the site; then enter the
-settings and set the Twilio number's webhook. Test with the connector and Stripe in test mode before going live.
+Done for `20261222010800` (b9a86fc). Next: apply `20261222010900_donor_line_methods.sql` and
+`20261222011000_stripe_reversals.sql` (both additive), then redeploy `donate-line` (`--no-verify-jwt`) and `payments`
+(Stripe voids and refunds), and deploy the site (the donation panel's Stripe wording). Then enter the settings and set
+the Twilio number's webhook. Test with the connector and Stripe in test mode before going live, including a void, a
+part refund and a full refund of a test phone gift.

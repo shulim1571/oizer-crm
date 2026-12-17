@@ -14,6 +14,7 @@ import { useQuery } from '../lib/useQuery';
 import { Overlay } from './Pledges';
 import { BotCheckWarning, NO_KEYS, TurnstileKeys, useKeyStatus, type KeyStatus } from './IntegrationKeys';
 import { RecurringDialog, SaveCardDialog, SetupRecurringDialog } from './Recurring';
+import { processorOf, reversalQuestion } from '../lib/gatewayProcessor';
 import {
   BankFields, DAF_PROGRAMS, DafFields, MethodTabs, PAY_EN, bankBody, bankProblem, dafBody, dafProblem, emptyBank, emptyDaf, savedLabel,
   type BankValue, type DafValue, type Method,
@@ -370,9 +371,9 @@ export function CardChargeDialog({ campaignId, donorId, cardId, amount: startAmo
 }
 
 // ---------------------------------------------------------------------------
-// On a donation: void or refund at Sola
+// On a donation: void or refund at Sola (or at Stripe, for a phone-line gift)
 // ---------------------------------------------------------------------------
-/** Shows the donation's trip through Sola, with void and refund when it was charged there. Returns true when it was. */
+/** Shows the donation's trip through Sola (or Stripe), with void and refund when it was charged there. Returns true when it was. */
 export function GatewayActions({ record, onDone, onCharged }: { record: Row; onDone: () => void; onCharged?: (viaSola: boolean) => void }) {
   const q = useQuery(async () => ((await supabase.rpc('donation_gateway', { p_donation: record.id })).data ?? []) as Row[], [record.id, record.status]);
   const [error, setError] = useState<string | null>(null);
@@ -383,12 +384,10 @@ export function GatewayActions({ record, onDone, onCharged }: { record: Row; onD
   if (!steps.length) return null;
   const live = sale && (record.status === 'completed' || record.status === 'collect');
   const what = sale?.method === 'ach' ? 'bank account' : sale?.method === 'daf' ? `${sale.daf_program} card` : 'card';
+  // Phone-line gifts were charged through Stripe; their void and refund go back to Stripe (the payments function).
+  const processor = processorOf(sale?.ref_num);
   async function reverse(action: 'void' | 'refund') {
-    const text = action === 'void'
-      ? `Void ${money(record.amount)} at Sola? A void works only before the day's batch is sent; the ${what} is never charged.`
-      : sale?.method === 'ach'
-        ? `Refund ${money(record.amount)} to the bank account at Sola? A bank refund works only once the debit has settled, and only in full. The net comes off the campaign.`
-        : `Refund to the card at Sola? Before the day's batch settles Sola voids the charge; after, it refunds it. The net comes off the campaign.`;
+    const text = reversalQuestion(processor, action, money(record.amount), what, sale?.method);
     // A card can be refunded in part (readiness #17): blank or the full amount refunds all of it.
     let amount: number | null = null;
     if (action === 'refund' && sale?.method !== 'ach') {
@@ -406,7 +405,7 @@ export function GatewayActions({ record, onDone, onCharged }: { record: Row; onD
       const r = await callPayments({ action, donation_id: record.id, ...(amount ? { amount } : {}) });
       if (r.error) throw new Error(r.error);
       if (r.transaction?.status !== 'approved') {
-        throw new Error(`Sola said no: ${r.transaction?.error ?? 'no reason given'}${action === 'void' ? '. If it has settled, refund it instead.' : ''}`);
+        throw new Error(`${processor} said no: ${r.transaction?.error ?? 'no reason given'}${action === 'void' && processor === 'Sola' ? '. If it has settled, refund it instead.' : ''}`);
       }
       onDone();
     } catch (e) {
@@ -418,7 +417,7 @@ export function GatewayActions({ record, onDone, onCharged }: { record: Row; onD
   }
   return (
     <div className="panel-box">
-      <b>Sola</b>
+      <b>{processor}</b>
       <ul className="plain-list">{steps.map(s => (
         <li key={s.id}><span>{s.kind === 'sale' ? (s.method === 'ach' ? 'Bank debit' : s.method === 'daf' ? 'Grant' : 'Charge') : s.kind === 'void' ? 'Void' : 'Refund'} {money(s.amount)}
           {s.masked_card ? ` · ${savedLabel({ method: s.method, card_type: s.card_type, masked: s.masked_card, daf_program: s.daf_program })}` : ''}
@@ -429,8 +428,8 @@ export function GatewayActions({ record, onDone, onCharged }: { record: Row; onD
       ))}</ul>
       {live && (
         <div className="donation-actions">
-          <button type="button" className="btn" disabled={busy} onClick={() => reverse('void')}>Void at Sola</button>
-          {sale?.method !== 'daf' && <button type="button" className="btn" disabled={busy} onClick={() => reverse('refund')}>Refund at Sola</button>}
+          <button type="button" className="btn" disabled={busy} onClick={() => reverse('void')}>Void at {processor}</button>
+          {sale?.method !== 'daf' && <button type="button" className="btn" disabled={busy} onClick={() => reverse('refund')}>Refund at {processor}</button>}
         </div>
       )}
       {live && sale?.method === 'daf' && <p className="muted small">A {sale.daf_program} grant can be voided through Sola but not refunded. Once it can't be voided, ask {sale.daf_program} to reverse it.</p>}
