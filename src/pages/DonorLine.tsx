@@ -68,9 +68,10 @@ export default function DonorLinePage() {
         <p className="muted small">
           How to pay, offered as the campaign's page takes them: 1 credit or debit card (Twilio Pay to Stripe); 2 charity card
           (keyed in and sent to Sola as on the web page; the program is found from the prefixes below, and credit card numbers are
-          turned away); 3 bank account, for one-time gifts when the donor gave an email (Twilio Pay to Stripe, confirmed by
-          micro-deposits: the gift waits as pending until the donor confirms them); 4 not sure (only the card's first digits are
-          keyed in: a charity card goes on to Sola, anything else to Twilio Pay).
+          turned away); 3 bank account, one time or recurring, no email needed (the organization's ACH authorization is read
+          out and the caller presses 1 to agree, then keys in the account type, routing and account numbers, which go straight to
+          Sola as on the web page); 4 not sure (only the card's first digits are keyed in: a charity card goes on to Sola,
+          anything else to Twilio Pay).
         </p>
         <p className="small">Twilio voice webhook for the number (HTTP POST): <code>{DONOR_LINE_WEBHOOK}</code></p>
         {s?.updated_at && <p className="muted small">Last changed {dateTime(s.updated_at)} by {s.updated_by}.</p>}
@@ -96,7 +97,7 @@ export default function DonorLinePage() {
             <label className="field"><span>Stripe Pay Connector name (in Twilio)</span><input value={v.connector} onChange={set('connector')} placeholder="Default" /></label>
           </div>
           <p className="muted small">The connector is set up in Twilio's console (Voice &gt; Manage &gt; Pay Connectors &gt; Stripe, Connect with Stripe); the secret key is
-            the same Stripe account's. A restricted key needs to write Customers, PaymentMethods, PaymentIntents, SetupIntents and Refunds.</p>
+            the same Stripe account's. A restricted key needs to write Customers, PaymentIntents, SetupIntents and Refunds.</p>
           <div className="form-actions"><div className="spacer" /><button className="btn primary" disabled={busy}>{busy ? 'Saving…' : 'Save phone line'}</button></div>
         </form>
       ) : <p className="muted">Only the Super Admin changes the phone line's settings.</p>}

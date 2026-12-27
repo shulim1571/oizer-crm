@@ -23,7 +23,7 @@ Not deployed, migration not applied: the Stripe account isn't connected in Twili
    the card.
    - **1 Credit or debit card**: `<Pay>` to Stripe (steps 8–11).
    - **2 Charity card** (when the page takes any): see 7b.
-   - **3 Bank account** (when the page takes bank payments, for a one-time gift, and the donor gave an email): see 7d.
+   - **3 Bank account** (whenever the page takes bank payments, one time or recurring, no email needed): see 7d.
    - **4 Not sure if it's a credit card or a charity card** (when the page takes charity cards and the organization has
      prefixes for them): see 7c.
 7b. **Charity (DAF) card**: OJC, Pledger, Matbia or Donors Fund (only those the organization takes, Settings >
@@ -46,22 +46,22 @@ Not deployed, migration not applied: the Stripe account isn't connected in Twili
    card is known to be a charity card (a card's first six digits aren't protected card data). Anything else goes to
    `<Pay>` as a credit or debit card, and the digits keyed in aren't kept. The first digits of a charity card are held
    encrypted like the rest of it.
-7d. **Bank account (option 3, ACH)**: the account type (personal checking, personal savings, business checking), then
-   the organization's ACH authorization wording (the web page's, Settings > Payments) is read out and the caller
-   presses 1 to agree. The agreement is kept with the gift: the wording, the time, the number called from and how it
-   was given (`donor_line_begin_ach`, using the page's rules through `begin_public_payment`). `<Pay
-   paymentMethod="ach-debit" chargeAmount="0" tokenType="payment-method">` sends the routing and account numbers to
-   Stripe through the connector and returns a PaymentMethod id. `donate-line` then, with the organization's Stripe key:
-   creates a Customer, puts the donor's name and email on the payment method (Stripe emails the micro-deposit link
-   there), and confirms a PaymentIntent for `us_bank_account` with `verification_method: microdeposits` and an offline
-   mandate. Stripe sends two small deposits in 1–2 business days and the donor confirms them from the email. The gift
-   is recorded by `record_gateway_result`, then waits as a **pending** donation (`donor_line_ach_started`; not counted).
-   The hourly `recurring-charges` job checks each open one at Stripe (`stripe_ach_due`, `record_stripe_ach`):
-   - confirmed (processing): the donation is completed (a campaign closed meanwhile: unattributed);
-   - succeeded: settled;
-   - never confirmed (or timed out): the donation is marked failed (nothing was taken);
-   - failed after the debit was sent: returned, on the Task Sheet like a Sola return.
-   Recurring gifts aren't offered by bank account on the phone (only one-time).
+7d. **Bank account (option 3, ACH, to Sola; 2026-12-28)**: offered whenever the campaign's page takes bank payments
+   (Settings > Payments), for one-time and recurring gifts, with no email needed. The caller chooses checking or
+   savings, then the organization's ACH authorization wording (the web page's) is read out, with the amount and, for a
+   recurring gift, the schedule, and the caller presses 1 to agree (2 goes back to the payment menu). Then the
+   **routing number** (9 digits, checked with the ABA checksum) and the **account number** (4 to 17 digits) by keypad.
+   Both are held encrypted between steps in `donor_line_calls` (`donor_line_fund_put`, the charity card's holder;
+   never in the call's answers) and taken once (`donor_line_fund_take`). The gift is opened with the page's rules
+   (`donor_line_begin_bank`, through `begin_public_payment`), and the agreement is kept with it: the wording, the time,
+   the number called from, how it was given, the account type and its last four digits (never the numbers). The
+   account goes straight to Sola as the web page sends it, with the organization's Sola key: `check:sale` with the
+   amount, or `check:save` for a recurring gift that starts later (`xRouting`, `xAccount`, `xAccountType`, `xName`).
+   Sola's answer is recorded by `record_gateway_result` like a web bank gift (settles in 1–3 business days; returns
+   come through Sola's webhook). For a recurring gift Sola's token is kept and the recurring job bills it like a web
+   bank gift. A refusal is read out, and the caller can try again or pay another way.
+   (The Stripe `<Pay ach-debit>` and micro-deposit route of 2026-12-27 isn't used any more; its functions and the
+   `stripe_ach` column stay in place, and the hourly check finds nothing to do.)
 8. **Card.** The gift is opened with the page's own rules (`begin_public_payment`, through `donor_line_begin`), then
    `<Pay chargeAmount="0" tokenType="payment-method">` takes the card on Twilio's PCI account and sends it to Stripe
    through the organization's Stripe Pay Connector. Twilio hands back only a Stripe PaymentMethod id (`pm_...`).
@@ -129,7 +129,8 @@ office charges it, and deleting the saved card in FundBase ends any schedule it 
 | Where | What |
 |---|---|
 | Twilio, PCI account ("Fundbase PCI") | PCI Mode on (it is). The number donors call (+18456134801). Account SID and Auth Token. A Stripe Pay Connector connected to the organization's Stripe account. |
-| Stripe | The account the connector is connected to. Its secret key, or a restricted key that can write Customers, PaymentMethods, PaymentIntents, SetupIntents and Refunds. ACH Direct Debit turned on for bank payments. |
+| Stripe | The account the connector is connected to. Its secret key, or a restricted key that can write Customers, PaymentIntents, SetupIntents and Refunds. |
+| Sola | For charity cards and bank accounts by phone: the organization's Sola key (Settings > Payments), with ACH and each charity card turned on there, as for the web page. |
 | FundBase | Settings > Messaging > **Donor Phone Line** (Super Admin): number, organization code (only if shared), largest phone gift (default $5,000), Twilio SID and token, Stripe secret key and the Pay Connector's name. The Stripe key and connector name are kept in `integration_keys` with the organization's other keys; secrets are encrypted and the page only shows whether they're set (and test or live mode). |
 
 Costs to know: Twilio about $0.10–$0.15 per card captured (`<Pay>`), plus voice minutes and speech recognition on each
@@ -154,21 +155,15 @@ spoken answer; Stripe's own fee on each charge.
 - A declined test card and a card that asks for verification.
 - A void, a part refund and a full refund from the donation in FundBase, and cancelling a recurring gift.
 - Option 2 and 4 with each charity card the organization takes, and a credit card keyed into option 4.
-- Option 3 with Stripe's test bank account: the pending donation, the micro-deposit email, confirming it, and the
-  hourly job moving the donation to completed, then settled.
+- Option 3 with Sola's test bank account (sandbox key): a one-time gift, a recurring gift and its next payment billed
+  by the recurring job, and a refused routing number.
 
-## Bank accounts (ACH) by phone: what to confirm in test mode
+## Bank accounts (ACH) by phone
 
-Built 2026-12-27 at Shulim's request (option 3). Earlier concerns, and how they're handled:
-- Twilio documents `paymentMethod="ach-debit"` for `<Pay>`, but doesn't say its Stripe connector returns a
-  PaymentMethod (`pm_...`, `us_bank_account`) for a bank account. **Confirm in test mode.** If it returns something
-  else, the call says the account couldn't be used and nothing is charged.
-- Stripe only debits a verified account; on a call only micro-deposits are possible, so the gift waits (pending)
-  until the donor confirms them from Stripe's email. **Confirm Stripe sends that email** for a PaymentMethod made
-  this way (billing email set; Stripe may send it only in live mode).
-- The phone authorization is kept with the gift (wording, time, caller), sent to Stripe as an offline mandate.
-  **Confirm Stripe accepts an offline mandate for ACH on this account.**
-- Recurring bank gifts aren't offered by phone (off-session ACH with an offline mandate is the unclear part).
+Option 3 sends the account to Sola, like the web page (Shulim, 2026-12-28: no email or micro-deposits for donors).
+The bank account numbers are keyed in on the call: they pass through `donate-line` once, are held encrypted for the
+few seconds between keypad steps and are never logged or kept in the call's answers. The authorization the caller
+agreed to (read out, pressed 1) is kept with each gift.
 
 ## Known limits
 
@@ -188,6 +183,6 @@ Built 2026-12-27 at Shulim's request (option 3). Earlier concerns, and how they'
 ## Deploying (when approved)
 
 Done through `20261222011000` (22cadc6, deployed 2026-12-17). Next: apply
-`20261222011100_phone_line_prefixes_ach.sql` (additive), then redeploy `donate-line` (`--no-verify-jwt`) and
-`recurring-charges` (checks phone bank gifts at Stripe), and deploy the site (Charity Card Prefixes settings). Test with
-the connector and Stripe in test mode before going live.
+`20261222011100_phone_line_prefixes_ach.sql` and `20261222011300_phone_line_bank_sola.sql` (both additive), then
+redeploy `donate-line` (`--no-verify-jwt`) and `recurring-charges`, and deploy the site (Charity Card Prefixes
+settings). Test with the connector and Stripe in test mode, and Sola's sandbox, before going live.

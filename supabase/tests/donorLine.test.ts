@@ -377,4 +377,56 @@ describe('donor phone line', () => {
     const card = (await svc(db, `select public.donor_line_begin($1, $2, '1001', 36, false, $3, '{}', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).r;
     await expect(svc(db, `select public.donor_line_ach_started($1, $2, '{"xResult":"A"}', 'verifying')`, [OIZER, card.id])).rejects.toThrow(/Not a phone bank payment/);
   });
+
+  // Option 3 to Sola (Shulim, 2026-12-28): keyed in, one time or recurring, no email.
+  const bankGift = async (recurring: object | null = null, donor: object = DONOR) => {
+    await save(db);
+    await sql(db, `select public.save_payment_options(true, '{}', null)`);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    return (await svc(db, `select public.donor_line_begin_bank($1, $2, '1001', 50, false, $3, '{}', $4, 'Checking', '6789') r`,
+      [OIZER, CALL, JSON.stringify(donor), recurring && JSON.stringify(recurring)])).r;
+  };
+
+  it('a phone bank gift to Sola: no email needed, the caller\'s agreement kept with the account\'s last four, recorded like a web bank gift', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    await expect(svc(db, `select public.donor_line_begin_bank($1, $2, '1001', 50, false, $3, '{}', null, 'Checking', '6789')`, [OIZER, CALL, JSON.stringify(DONOR)]))
+      .rejects.toThrow(/doesn't take bank payments/);
+    const { email: _skip, ...noEmail } = DONOR;
+    const g = await bankGift(null, noEmail);
+    await expect(svc(db, `select public.donor_line_begin_bank($1, $2, '1001', 50, false, $3, '{}', null, 'Brokerage', '6789')`, [OIZER, CALL, JSON.stringify(noEmail)]))
+      .rejects.toThrow(/Choose checking or savings/);
+    await expect(svc(db, `select public.donor_line_begin_bank($1, $2, '1001', 50, false, $3, '{}', null, 'Checking', '12')`, [OIZER, CALL, JSON.stringify(noEmail)]))
+      .rejects.toThrow(/Enter the account number/);
+    const [t] = (await db.query<Record<string, any>>(`select method, kind, requested_email, ach_consent from public.gateway_transactions where id = $1`, [g.id])).rows;
+    expect(t).toMatchObject({ method: 'ach', kind: 'sale', requested_email: 'Phone donation line' });
+    expect(t.ach_consent).toMatchObject({ by: 'donor by phone', caller: '+17185550123', account_type: 'Checking', last4: '6789', name: 'Sample Donor', processor: 'Sola' });
+    expect(t.ach_consent.wording).toMatch(/I authorize .* to debit my bank account/);
+    // The organization's Sola key, then Sola's answer recorded by the web page's own function.
+    expect((await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, g.id])).api_key).toBe('api_secret');
+    const r = (await svc(db, `select public.record_gateway_result($1, $2, $3) r`, [OIZER, g.id,
+      JSON.stringify({ xResult: 'A', xRefNum: 'SOLA88', xMaskedAccountNumber: 'xxxxxxxx6789' })])).r;
+    expect(r).toMatchObject({ status: 'approved', settlement: 'pending', stripe_ach: null });
+    const [d] = (await db.query<Record<string, any>>(`select status, payment_method, created_by, amount from public.donations where id = $1`, [r.donation_id])).rows;
+    expect(d).toMatchObject({ status: 'completed', payment_method: 'ACH', created_by: 'Phone donation line', amount: '50.00' });
+  });
+
+  it('a recurring phone bank gift keeps Sola\'s token, and the recurring job bills it through Sola like a web bank gift', async () => {
+    const g = await bankGift({ frequency: 'monthly' });
+    await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, g.id]);
+    const r = (await svc(db, `select public.record_gateway_result($1, $2, $3) r`, [OIZER, g.id,
+      JSON.stringify({ xResult: 'A', xRefNum: 'SOLA89', xMaskedAccountNumber: 'xxxxxxxx6789', xToken: 'sola-bank-token-sample' })])).r;
+    const [card] = (await db.query<Record<string, any>>(`select method, extensions.pgp_sym_decrypt(token, public.payment_keys_key()) t from public.donor_cards where id = $1`, [r.card_id])).rows;
+    expect(card).toEqual({ method: 'ach', t: 'sola-bank-token-sample' });
+    await db.query(`update public.recurring_donations set next_charge = current_date - 1 where id = $1`, [r.recurring_id]);
+    const due = await svc(db, `select * from public.claim_recurring_charges(5)`);
+    expect(due).toMatchObject({ method: 'ach', card_token: 'sola-bank-token-sample', api_key: 'api_secret' });
+  });
+
+  it('the Sola bank helper is for the server only', async () => {
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select public.donor_line_begin_bank($1, $2, '1001', 50, false, '{}', '{}', null, 'Checking', '6789')`, [OIZER, CALL]))
+        .rejects.toThrow(/permission denied/);
+    }
+  });
 });

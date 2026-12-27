@@ -14,22 +14,23 @@
 //                  Connector and returns only a Stripe PaymentMethod id; the organization's Stripe key charges it
 //                2 charity card: keyed in; its program is found from the organization's charity card prefixes
 //                  (falling back to a menu), Visa/Mastercard/Amex/Discover numbers are turned away, and it goes to Sola
-//                3 bank account (one-time gifts): <Pay paymentMethod="ach-debit"> to Stripe, verified by micro-deposits
+//                3 bank account (one time or recurring): the ACH authorization read out (1 to agree), then the account
+//                  type, routing number (ABA checksum) and account number keyed in, held encrypted, and sent to Sola
 //                4 not sure: only the first four digits (six when a prefix needs them); a charity card's prefix goes on
 //                  to the rest of its number, anything else to <Pay> as a credit or debit card
 //   paid       Stripe's or Sola's answer is recorded exactly like a web gift
 //
 // Payment card numbers, expiry dates and security codes never pass through here: Twilio sends them to Stripe. Only a
-// card's first four to six digits are ever asked for outside <Pay> (option 4), and only charity cards are keyed in in
-// full (held encrypted between steps). What's said on the call (names, email) is kept in donor_line_calls, not in
-// URLs, and isn't logged.
+// card's first four to six digits are ever asked for outside <Pay> (option 4). Charity cards and bank accounts are
+// keyed in in full, held encrypted between steps (donor_line_fund_put / donor_line_fund_take, read once) and sent
+// straight to Sola. What's said on the call (names, email) is kept in donor_line_calls, not in URLs, and isn't logged.
 import { charityCard, probe, type Prefix } from './charityCards.ts';
 import { FUND_NEEDS, fundCardMessage, fundCvvOk, fundCvvProblem } from './fundCards.ts';
-import { phoneAch, phoneGift } from './stripePay.ts';
+import { phoneGift } from './stripePay.ts';
 
-/** Sola, for charity (DAF) cards: the same gateway and request the web payment page uses. */
+/** Sola, for charity (DAF) cards and bank accounts: the same gateway and requests the web payment page uses. */
 export const SOLA_GATEWAY = 'https://x1.cardknox.com/gatewayjson';
-const SOLA_KEEP = ['xResult', 'xStatus', 'xError', 'xErrorCode', 'xRefNum', 'xAuthCode', 'xMaskedCardNumber', 'xCardType', 'xExp',
+const SOLA_KEEP = ['xResult', 'xStatus', 'xError', 'xErrorCode', 'xRefNum', 'xAuthCode', 'xMaskedCardNumber', 'xMaskedAccountNumber', 'xCardType', 'xExp',
   'xAvsResult', 'xCvvResult', 'xBatch', 'xAuthAmount', 'xToken'];
 
 export const MAX_PAY_TRIES = 3;
@@ -98,13 +99,6 @@ export function payVerb(connector: string) {
     + `maxAttempts="2" timeout="8" validCardTypes="visa mastercard amex discover" description="Donation" language="en-US" action="${act('paid')}"/>`;
 }
 
-/** <Pay> for a bank account (option 3): the routing and account numbers go from Twilio to Stripe through the same
- *  connector and come back as a PaymentMethod id; nothing is debited by Twilio (chargeAmount 0). */
-export function achPayVerb(connector: string, bankAccountType: string) {
-  return `<Pay paymentConnector="${esc(connector)}" paymentMethod="ach-debit" bankAccountType="${esc(bankAccountType)}" chargeAmount="0" tokenType="payment-method" `
-    + `currency="usd" maxAttempts="2" timeout="8" description="Donation" language="en-US" action="${act('achpaid')}"/>`;
-}
-
 export interface Donor { first_name: string; last_name: string; phone: string; email?: string; street?: string; zip?: string; notes?: string; address?: string; country?: string }
 
 // ---------------------------------------------------------------------------
@@ -142,8 +136,8 @@ export interface State {
   card_ready?: boolean; lead_len?: number;
   /** The programs to choose from when only a card's first four digits matched (6599: Pledger or Donors Fund). */
   pick?: string[];
-  /** The bank account's type, as FundBase and as Twilio <Pay> name it. */
-  ach_type?: 'Checking' | 'Savings'; ach_kind?: string;
+  /** The bank account's type (option 3). Its routing and account numbers are held encrypted, never here. */
+  ach_type?: 'Checking' | 'Savings';
 }
 export interface Deps {
   rpc: (name: string, args: Record<string, unknown>) => Promise<any>;
@@ -427,7 +421,7 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       if (digits !== '1') return ok(review(s));
       return chooseMethod(s, o, call, deps, put, end);
 
-    // How to pay: 1 card (<Pay> to Stripe), 2 charity card (Sola), 3 bank account (<Pay> ACH to Stripe), 4 not sure.
+    // How to pay: 1 card (<Pay> to Stripe), 2 charity card (Sola), 3 bank account (keyed in, Sola), 4 not sure.
     case 'method':
       if (digits === '1') return pay(s, o, call, deps, put, end);
       if (digits === '2' && s.payments?.daf.length) return askFundNumber(s, o, put);
@@ -546,22 +540,33 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       return fundNext(s, o, call, deps, put, end);
     }
 
-    // Option 3: a bank account. Its type, the authorization (read out; 1 to agree), then <Pay> takes the account.
+    // Option 3: a bank account. Its type, the authorization (read out; 1 to agree), then the routing and account
+    // numbers by keypad, held encrypted between steps (never in the call's answers), then straight to Sola.
     case 'achtype': {
       const t = ACH_TYPES[digits];
       if (!t) return retry('achtype', achTypeQuestionText("That isn't one of the choices. "), 1);
-      s.ach_type = t.type; s.ach_kind = t.kind; s.tries = 0;
+      s.ach_type = t; s.tries = 0;
+      await deps.rpc('donor_line_fund_take', { p_call: call }).catch(() => null);
       await put(o.org_id);
       return ok(await achWording(s, o, deps));
     }
 
     case 'achok':
-      if (digits === '1') return achPay(s, o, call, deps, put, end);
+      if (digits === '1') { s.tries = 0; await put(o.org_id); return ok(routingQuestion()); }
       if (digits === '2') return chooseMethod(s, o, call, deps, put, end);
       return ok(await achWording(s, o, deps, "That isn't one of the choices. "));
 
-    case 'achpaid':
-      return achPaid(s, o, form, deps, put, end);
+    case 'achrouting':
+      if (!routingOk(digits)) return retry('achrouting', "That isn't a routing number. Enter the nine digit routing number, then press pound.");
+      await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { routing: digits } });
+      s.tries = 0; await put(o.org_id);
+      return ok(accountQuestion());
+
+    case 'achaccount':
+      if (!/^\d{4,17}$/.test(digits)) return retry('achaccount', "That isn't an account number. Enter the account number, then press pound.");
+      await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { account: digits } });
+      s.tries = 0; await put(o.org_id);
+      return bankGift(s, o, call, deps, put, end);
 
     case 'paid':
       return paid(s, o, form, deps, put, end);
@@ -588,8 +593,8 @@ const begin = (s: State, o: Org, call: string, deps: Deps, method: 'card' | 'daf
     p_method: method, p_program: program,
   }) as Promise<{ id: string; total: number; kind: 'sale' | 'save'; token?: string }>;
 
-/** Bank accounts: when the page takes them, for a one-time gift, and with an email (Stripe emails the micro-deposit link). */
-const achOffered = (s: State) => !!s.payments?.ach && !s.recurring && !!s.donor.email;
+/** Bank accounts: whenever the page takes them, one time or recurring; no email needed. */
+const achOffered = (s: State) => !!s.payments?.ach;
 /** "Not sure": when the page takes charity cards and the organization has prefixes for them. */
 const unsureOffered = (s: State) => !!s.payments?.daf.length && !!s.payments.prefixes?.length;
 
@@ -816,31 +821,44 @@ async function paid(s: State, o: Org, form: URLSearchParams, deps: Deps, put: (o
 }
 
 // ---------------------------------------------------------------------------
-// Option 3: a bank account (ACH), one-time gifts, through Stripe
+// Option 3: a bank account (ACH), keyed in and sent to Sola, one time or recurring (Shulim, 2026-12-28)
 // ---------------------------------------------------------------------------
-const ACH_TYPES: Record<string, { type: 'Checking' | 'Savings'; kind: string }> = {
-  '1': { type: 'Checking', kind: 'consumer-checking' }, '2': { type: 'Savings', kind: 'consumer-savings' }, '3': { type: 'Checking', kind: 'commercial-checking' },
-};
-const achTypeQuestionText = (lead = '') => `${lead}For a personal checking account, press 1. For a personal savings account, press 2. For a business checking account, press 3.`;
+const ACH_TYPES: Record<string, 'Checking' | 'Savings'> = { '1': 'Checking', '2': 'Savings' };
+const achTypeQuestionText = (lead = '') => `${lead}For a checking account, press 1. For a savings account, press 2.`;
 const achTypeQuestion = () => keys('achtype', achTypeQuestionText(), { digits: 1, timeout: 10 });
+
+/** The ABA checksum every US routing number passes (the same check as the web page). */
+export const routingOk = (r: string) => /^\d{9}$/.test(r) && [...r].reduce((t, d, i) => t + Number(d) * [3, 7, 1][i % 3], 0) % 10 === 0;
 
 /** The organization's ACH authorization (the web page's wording), read out; 1 to agree. */
 async function achWording(s: State, o: Org, deps: Deps, lead = ''): Promise<string> {
   const w = String(await deps.rpc('donor_line_ach_wording', { p_org: o.org_id }).catch(() => '') ?? '');
   const amount = `${money(s.amount ?? 0)}${s.cover ? ' plus the processing fee' : ''}`;
-  const text = w.replace(/the amount shown above/g, `the amount of ${amount}`).replace(/shown above/g, 'you heard');
+  const schedule = s.recurring ? `${FREQ_WORD[s.recurring.frequency]}${s.recurring.count ? `, ${s.recurring.count} payments` : ', until you cancel'}` : '';
+  const text = w.replace(/the amount shown above/g, `the amount of ${amount}`)
+    .replace(/the schedule shown above/g, schedule ? `the schedule you heard, ${schedule}` : 'the schedule you heard')
+    .replace(/shown above/g, 'you heard');
   return keys('achok', `${lead}Before you enter your bank account, here is the authorization. ${text} `
     + 'To agree and enter your bank account, press 1. To choose another way to pay, press 2.', { digits: 1, timeout: 10 });
 }
 
-/** The gift is opened with the page's rules, the agreement kept, then <Pay> takes the bank account. */
-async function achPay(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
-  if (!s.ach_type || !s.ach_kind) return ok(achTypeQuestion());
+const routingQuestion = (lead = '') => keys('achrouting', `${lead}Enter the nine digit routing number, then press pound.`, { timeout: 15 });
+const accountQuestion = (lead = '') => keys('achaccount', `${lead}Enter the account number, then press pound.`, { timeout: 15 });
+
+/**
+ * The bank account to Sola, as the web payment page sends it (check:sale, or check:save for a recurring gift that
+ * starts later) with the organization's Sola key, and Sola's answer recorded the same way. For a recurring gift
+ * Sola's token is kept (record_gateway_result) and the recurring job bills it like a web bank gift.
+ */
+async function bankGift(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
+  const bank = await deps.rpc('donor_line_fund_take', { p_call: call }) as { routing?: string; account?: string } | null;
+  if (!bank?.routing || !bank.account || !s.ach_type) { s.tries = 0; await put(o.org_id); return ok(achTypeQuestion()); }
   let g: { id: string; total: number; kind: 'sale' | 'save'; token?: string };
   try {
-    g = await deps.rpc('donor_line_begin_ach', {
+    g = await deps.rpc('donor_line_begin_bank', {
       p_org: o.org_id, p_call: call, p_campaign: s.campaign, p_amount: s.amount, p_cover_fee: !!s.cover,
-      p_donor: donorFor(s), p_custom: s.custom, p_account_type: s.ach_type,
+      p_donor: donorFor(s), p_custom: s.custom, p_recurring: s.recurring ? { frequency: s.recurring.frequency, count: s.recurring.count } : null,
+      p_account_type: s.ach_type, p_last4: bank.account.slice(-4),
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : '';
@@ -849,61 +867,52 @@ async function achPay(s: State, o: Org, call: string, deps: Deps, put: (o: strin
   s.gateway = { id: g.id, total: Number(g.total), kind: g.kind, token: g.token };
   s.pay_tries = (s.pay_tries ?? 0) + 1; s.method = 'ach';
   await put(o.org_id);
-  return ok(say(`${money(Number(g.total))} will be taken from the account once you confirm it. Please enter your bank account when asked.`) + achPayVerb(o.pay_connector!, s.ach_kind));
-}
-
-/** After <Pay>: Stripe sends the micro-deposits and emails the donor; the gift waits, pending, until it's confirmed. */
-async function achPaid(s: State, o: Org, form: URLSearchParams, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
-  const g = s.gateway;
-  if (!g || s.method !== 'ach') return end(bye('Thank you for calling. Goodbye.'));
-  const result = form.get('Result') ?? '';
-  const token = form.get('PaymentToken') ?? '';
-  const retry = (lead: string) => (s.pay_tries ?? 0) < MAX_PAY_TRIES
-    ? ok(say(lead) + keys('again', 'To try again or pay another way, press 1. To end the call, press 2.', { digits: 1 }))
-    : null;
-  if (result !== 'success' || !token) {
-    await deps.rpc('donor_line_abandon', { p_org: o.org_id, p_id: g.id, p_reason: `Bank account not entered (${result || 'no result'})` }).catch(() => null);
+  let c: { invoice: string; amount: number; api_key: string; campaign_label: string | null };
+  try {
+    [c] = await deps.rpc('claim_gateway_request', { p_org: o.org_id, p_id: g.id });
+    if (!c?.api_key) throw new Error('no key');
+  } catch {
+    return end(bye('Bank payments can\'t be taken by phone right now. Please call the office. Goodbye.'));
+  }
+  const d = donorFor(s);
+  const later = g.kind === 'save';
+  let result: Record<string, string> | null = null;
+  try {
+    const res = await deps.fetch(SOLA_GATEWAY, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({
+        xKey: c.api_key, xVersion: '5.0.0', xSoftwareName: 'Oizer CRM', xSoftwareVersion: '1.0',
+        xCommand: later ? 'check:save' : 'check:sale', xRouting: bank.routing, xAccount: bank.account, xAccountType: s.ach_type,
+        xName: `${d.first_name} ${d.last_name}`.trim(), ...(later ? {} : { xAmount: Number(c.amount).toFixed(2) }), xInvoice: c.invoice,
+        xBillFirstName: d.first_name, xBillLastName: d.last_name, xBillPhone: d.phone, xEmail: d.email || undefined,
+        xBillStreet: d.street || undefined, xBillZip: d.zip || undefined, xBillCountry: 'US', xDescription: c.campaign_label ?? undefined,
+      }),
+    });
+    const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+    if (body && typeof body.xResult === 'string') result = Object.fromEntries(SOLA_KEEP.filter(k => body[k] != null).map(k => [k, String(body[k])]));
+  } catch {
+    result = null;
+  }
+  if (!result) return end(bye("We didn't hear back from the payment processor. Please don't give again yet: the office will confirm whether your gift went through. Goodbye."));
+  let r: Record<string, any>;
+  try {
+    r = await deps.rpc('record_gateway_result', { p_org: o.org_id, p_id: g.id, p_result: result });
+  } catch {
+    return end(bye(result.xResult === 'A' ? `Thank you. Your gift went through. Your confirmation number is ${spell(result.xRefNum ?? '')}. Goodbye.` : 'Please call the office to confirm your gift. Goodbye.'));
+  }
+  if (r.status !== 'approved') {
     s.gateway = undefined;
     await put(o.org_id);
-    if (result === 'caller-hung-up') return end(ok('<Hangup/>'));
-    return retry("We couldn't take that bank account.") ?? end(bye('We couldn\'t take the bank account. Please call the office. Goodbye.'));
+    const why = `The bank account wasn't accepted${result.xError ? ` (${result.xError})` : ''}.`;
+    return (s.pay_tries ?? 0) < MAX_PAY_TRIES
+      ? ok(say(why) + keys('again', 'To try again or pay another way, press 1. To end the call, press 2.', { digits: 1 }))
+      : end(bye(`${why} Goodbye.`));
   }
-  let c: { invoice: string; amount: number; campaign_label: string | null };
-  try {
-    [c] = await deps.rpc('donor_line_claim', { p_org: o.org_id, p_id: g.id });
-  } catch {
-    return end(bye('This gift was already sent. The office will confirm it. Goodbye.'));
-  }
-  const unknown = () => end(bye("We didn't hear back from the bank payment processor. Please don't give again yet: the office will confirm whether your gift went through. Goodbye."));
-  let r: Awaited<ReturnType<typeof phoneAch>>;
-  try {
-    const secret = await deps.rpc('org_stripe_key', { p_org: o.org_id }) as string | null;
-    if (!secret) return unknown();
-    r = await phoneAch(deps.fetch, secret, token, { amount: Number(c.amount), invoice: c.invoice, description: c.campaign_label ? `Donation: ${c.campaign_label}` : 'Donation' },
-                       { name: `${s.donor.first_name} ${s.donor.last_name}`.trim(), email: s.donor.email ?? '', phone: s.donor.phone || null });
-  } catch {
-    return unknown();
-  }
-  let rec: Record<string, any>;
-  try {
-    rec = r.state
-      ? await deps.rpc('donor_line_ach_started', { p_org: o.org_id, p_id: g.id, p_result: r.result, p_state: r.state })
-      : await deps.rpc('record_gateway_result', { p_org: o.org_id, p_id: g.id, p_result: r.result });
-  } catch {
-    return end(bye(r.state ? `Thank you. Your gift is recorded. Your confirmation number is ${spell(r.result.xRefNum ?? '')}. Goodbye.` : 'Please call the office to confirm your gift. Goodbye.'));
-  }
-  if (!r.state || rec.status !== 'approved') {
-    s.gateway = undefined;
-    await put(o.org_id);
-    return retry("That bank account couldn't be used.") ?? end(bye('That bank account couldn\'t be used. Please call the office. Goodbye.'));
-  }
-  const last4 = String(rec.masked_card ?? r.result.xMaskedAccountNumber ?? '').slice(-4);
-  const account = last4 ? `your bank account ending in ${spell(last4)}` : 'your bank account';
-  const what = r.state === 'verifying'
-    ? `Your gift of ${money(Number(rec.amount))} from ${account} is recorded. In one to two business days, two small deposits will arrive in the account, `
-      + `and Stripe will email you a link to confirm them. Your gift is taken from the account once you confirm.`
-    : `Your gift of ${money(Number(rec.amount))} from ${account} is on its way. It takes one to three business days.`;
-  return end(bye(`Thank you. ${what} Your confirmation number is ${spell(String(rec.ref_num ?? ''))}. Goodbye.`));
+  const last4 = String(r.masked_card ?? '').slice(-4) || bank.account.slice(-4);
+  const what = later
+    ? `Your bank account ending in ${spell(last4)} is saved, and your first gift will be taken on the start date.`
+    : `Your gift of ${money(Number(r.amount))} from your bank account ending in ${spell(last4)} is on its way. A bank payment takes one to three business days.`;
+  return thanked(s, o, put, end, what, String(r.ref_num ?? ''));
 }
 
 /** The receipt request, the same one the web page sends. */

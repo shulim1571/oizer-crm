@@ -43,8 +43,7 @@ function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: a
       case 'request_receipt': case 'donor_line_abandon': return null;
       case 'donor_line_prefixes': return o.prefixes ?? STANDARD;
       case 'donor_line_ach_wording': return 'I authorize Sample Org to debit my bank account through the ACH network for the amount shown above, and on the schedule shown above.';
-      case 'donor_line_begin_ach': return { id: 'gw-ach', token: 'pub-2', total: 50, kind: 'sale' };
-      case 'donor_line_ach_started': return { status: 'approved', amount: 50, masked_card: 'xxxxx6789', ref_num: 'pi_SampleAch1' };
+      case 'donor_line_begin_bank': return o.begin ? o.begin(args) : { id: 'gw-bank', token: 'pub-3', total: 50, kind: 'sale' };
     }
     throw new Error(`unexpected rpc ${name}`);
   };
@@ -212,6 +211,9 @@ describe('donor phone line', () => {
     expect(lib).not.toMatch(/vault|enigma/i);
     // Sola is only for charity cards: its one request is grant:Recommendation; credit cards go to Stripe through <Pay>.
     expect(lib.match(/xCommand: '[^']+'/g)).toEqual(["xCommand: 'grant:Recommendation'"]);
+    // Bank accounts go to Sola too, as the web page sends them; never a card command.
+    expect(lib).toContain("xCommand: later ? 'check:save' : 'check:sale'");
+    expect(lib).not.toMatch(/'cc:/);
   });
 
   // Charity (DAF) cards (Shulim, 2026-12-17): keyed in and sent straight to Sola, like the web page.
@@ -391,77 +393,95 @@ describe('donor phone line', () => {
     expect((await step(w, 'probe', { Digits: '69' })).body).toContain('Enter only the first four digits of your card.');
   });
 
-  // Bank accounts: a page that takes them, a one-time gift and an email.
+  // Option 3, bank accounts (Shulim, 2026-12-28): keyed in and sent straight to Sola, one time or recurring, no email.
   const achPage = () => ({ ...fundPage([]), payments: { ready: true, daf: [], ach: true } });
-  async function toReviewWithEmail(w: World, freq = '1') {
+  async function toReviewBank(w: World, freq = '1', email = false) {
     await step(w, null); await step(w, 'campaign', { Digits: '1001' }); await step(w, 'amount', { Digits: '50' }); await step(w, 'freq', { Digits: freq });
     if (freq !== '1') await step(w, 'count', { Digits: '' });
     await step(w, 'heard', { SpeechResult: 'sample' }); await step(w, 'confirm', { Digits: '1' });
     await step(w, 'heard', { SpeechResult: 'donor' }); await step(w, 'confirm', { Digits: '1' });
     await step(w, 'field', { Digits: '1' });
-    await step(w, 'heard', { SpeechResult: 'sample dot donor at example dot org' }); await step(w, 'confirm', { Digits: '1' });
+    if (email) { await step(w, 'heard', { SpeechResult: 'sample dot donor at example dot org' }); await step(w, 'confirm', { Digits: '1' }); }
+    else await step(w, 'heard', { Digits: '1' });   // no email
     await step(w, 'heard', { Digits: '1' }); await step(w, 'field', { Digits: '11219' });
     return (await step(w, 'heard', { Digits: '1' })).body;
   }
-  const MICRO = { status: 200, body: { id: 'pi_SampleAch1', status: 'requires_action', amount: 5000, next_action: { type: 'verify_with_microdeposits' },
-    payment_method: { id: 'pm_SampleBank1', us_bank_account: { last4: '6789', bank_name: 'STRIPE TEST BANK' } } } };
+  const ROUTING = '011000015';        // a sample routing number that passes the ABA checksum
+  const ACCOUNT = '000123456789';     // a made-up account number
+  const BANK_OK = { xResult: 'A', xRefNum: 'SOLA88', xMaskedAccountNumber: 'xxxxxxxx6789', xToken: 'sola-bank-token-sample' };
+  const bankRecord = (a: any) => ({ status: a.p_result.xResult === 'A' ? 'approved' : 'declined', amount: 50, masked_card: 'xxxxxxxx6789', ref_num: 'SOLA88' });
 
-  it('option 3: a bank account through <Pay> ACH to Stripe, verified by micro-deposits, recorded as a pending gift', async () => {
-    const w = world({ page: achPage(), stripe: MICRO });
-    await toReviewWithEmail(w);
-    expect((await step(w, 'review', { Digits: '1' })).body).toContain('To pay by credit or debit card, press 1. To pay from a bank account, press 3.');
-    expect((await step(w, 'method', { Digits: '3' })).body).toContain('For a personal checking account, press 1. For a personal savings account, press 2. For a business checking account, press 3.');
+  it('option 3: a one-time bank gift with no email, keyed in, held encrypted, sent to Sola as check:sale', async () => {
+    const w = world({ page: achPage(), sola: BANK_OK, record: bankRecord });
+    await toReviewBank(w);
+    const menu = (await step(w, 'review', { Digits: '1' })).body;
+    expect(menu).toContain('To pay by credit or debit card, press 1. To pay from a bank account, press 3.');
+    expect((await step(w, 'method', { Digits: '3' })).body).toContain('For a checking account, press 1. For a savings account, press 2.');
     const wording = (await step(w, 'achtype', { Digits: '1' })).body;
     expect(wording).toContain('I authorize Sample Org to debit my bank account through the ACH network for the amount of $50.00, and on the schedule you heard.');
     expect(wording).toContain('To agree and enter your bank account, press 1. To choose another way to pay, press 2.');
-    const pay = (await step(w, 'achok', { Digits: '1' })).body;
-    expect(w.calls.find(c => c.name === 'donor_line_begin_ach')!.args).toMatchObject({ p_org: ORG, p_call: CALL, p_campaign: '1001', p_amount: 50, p_account_type: 'Checking',
-      p_donor: { email: 'sample.donor@example.org' } });
-    expect(pay).toContain('$50.00 will be taken from the account once you confirm it.');
-    expect(pay).toMatch(/<Pay paymentConnector="StripeConn" paymentMethod="ach-debit" bankAccountType="consumer-checking" chargeAmount="0" tokenType="payment-method"[^>]*action="donate-line\?step=achpaid"\/>/);
-
-    const done = (await step(w, 'achpaid', { Result: 'success', PaymentToken: 'pm_SampleBank1', BankAccountNumber: '*******89' })).body;
-    expect(done).toContain('Your gift of $50.00 from your bank account ending in 6 7 8 9 is recorded. In one to two business days, two small deposits will arrive');
-    expect(done).toContain('Your gift is taken from the account once you confirm.');
-    // Stripe: a customer, the donor's email on the payment method (for the micro-deposit email), then the PaymentIntent.
-    const billing = w.fetches.find(f => f.url.includes('/payment_methods/pm_SampleBank1'))!;
-    expect(Object.fromEntries(billing.init.body)).toEqual({ 'billing_details[name]': 'Sample Donor', 'billing_details[email]': 'sample.donor@example.org' });
-    const pi = Object.fromEntries(w.fetches.find(f => f.url.endsWith('/payment_intents'))!.init.body);
-    // The amount is the claimed transaction's (the mock claim's $37.60), in cents.
-    expect(pi).toMatchObject({ amount: '3760', currency: 'usd', customer: 'cus_Sample1', payment_method: 'pm_SampleBank1', 'payment_method_types[]': 'us_bank_account',
-      'payment_method_options[us_bank_account][verification_method]': 'microdeposits', 'mandate_data[customer_acceptance][type]': 'offline', confirm: 'true' });
-    expect(w.calls.find(c => c.name === 'donor_line_ach_started')!.args).toEqual({ p_org: ORG, p_id: 'gw-ach', p_state: 'verifying',
-      p_result: { xResult: 'A', xRefNum: 'pi_SampleAch1', xAuthAmount: '50.00', xMaskedAccountNumber: 'xxxxx6789', xCardType: 'STRIPE TEST BANK' } });
-    expect(w.calls.some(c => c.name === 'record_gateway_result')).toBe(false);
-    expect(w.fetches.some(f => f.url.includes('cardknox'))).toBe(false);
+    expect((await step(w, 'achok', { Digits: '1' })).body).toContain('Enter the nine digit routing number, then press pound.');
+    expect((await step(w, 'achrouting', { Digits: '123456789' })).body).toContain("That isn't a routing number.");   // fails the checksum
+    expect((await step(w, 'achrouting', { Digits: ROUTING })).body).toContain('Enter the account number, then press pound.');
+    expect((await step(w, 'achaccount', { Digits: '12' })).body).toContain("That isn't an account number.");
+    const done = (await step(w, 'achaccount', { Digits: ACCOUNT })).body;
+    expect(done).toContain('Your gift of $50.00 from your bank account ending in 6 7 8 9 is on its way. A bank payment takes one to three business days.');
+    expect(done).toContain('Your confirmation number is S O L A 8 8.');
+    // Opened with the page's rules and the caller's agreement: the account type and last four only.
+    expect(w.calls.find(c => c.name === 'donor_line_begin_bank')!.args).toMatchObject({ p_org: ORG, p_call: CALL, p_campaign: '1001', p_amount: 50,
+      p_recurring: null, p_account_type: 'Checking', p_last4: '6789', p_donor: { first_name: 'Sample', last_name: 'Donor' } });
+    expect(w.calls.find(c => c.name === 'donor_line_begin_bank')!.args.p_donor.email).toBeUndefined();
+    // Straight to Sola, as the web page sends a bank payment, with the organization's Sola key.
+    const sola = JSON.parse(w.fetches.find(f => f.url === 'https://x1.cardknox.com/gatewayjson')!.init.body);
+    expect(sola).toMatchObject({ xKey: 'sample_sola_key', xCommand: 'check:sale', xRouting: ROUTING, xAccount: ACCOUNT, xAccountType: 'Checking',
+      xName: 'Sample Donor', xAmount: '50.00', xInvoice: 'INV-2' });
+    expect(w.calls.find(c => c.name === 'record_gateway_result')!.args.p_result).toEqual(BANK_OK);
+    // The numbers went only to the encrypted holder, and were read once; never into the call's answers.
+    expect(w.calls.filter(c => c.name === 'donor_line_fund_put').map(c => c.args.p_part)).toEqual([{ routing: ROUTING }, { account: ACCOUNT }]);
+    expect(JSON.stringify(w.calls.filter(c => c.name === 'donor_line_put'))).not.toMatch(new RegExp(`${ROUTING}|${ACCOUNT}`));
+    expect(w.fetches.some(f => f.url.includes('stripe.com'))).toBe(false);
   });
 
-  it('option 3 is only for one-time gifts with an email; a bank account Stripe won\'t take is a decline with another try', async () => {
-    let w = world({ page: achPage() });
-    await toReviewWithEmail(w, '2');
-    expect((await step(w, 'review', { Digits: '1' })).body).not.toContain('press 3');   // recurring: straight to the card
-    w = world({ page: achPage() });
-    await toReview(w);   // no email given
-    expect((await step(w, 'review', { Digits: '1' })).body).not.toContain('press 3');
-    w = world({ page: achPage(), stripe: { status: 402, body: { error: { type: 'invalid_request_error', message: 'The account number is invalid.' } } } });
-    await toReviewWithEmail(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '3' });
-    await step(w, 'achtype', { Digits: '2' });
-    await step(w, 'achok', { Digits: '1' });
-    expect(w.calls.find(c => c.name === 'donor_line_begin_ach')!.args.p_account_type).toBe('Savings');
-    const r = (await step(w, 'achpaid', { Result: 'success', PaymentToken: 'pm_SampleBank1' })).body;
-    expect(r).toContain("That bank account couldn't be used.");
-    expect(r).toContain('To try again or pay another way, press 1');
-    expect(w.calls.find(c => c.name === 'record_gateway_result')!.args.p_result).toMatchObject({ xResult: 'D', xError: 'The account number is invalid.' });
+  it('option 3 is offered for recurring gifts too; Sola\'s token is kept for the recurring job', async () => {
+    const w = world({ page: achPage(), sola: BANK_OK, record: bankRecord });
+    await toReviewBank(w, '2');
+    expect((await step(w, 'review', { Digits: '1' })).body).toContain('To pay from a bank account, press 3.');
+    await step(w, 'method', { Digits: '3' });
+    expect((await step(w, 'achtype', { Digits: '2' })).body).toContain('and on the schedule you heard, every month, until you cancel.');
+    await step(w, 'achok', { Digits: '1' }); await step(w, 'achrouting', { Digits: ROUTING });
+    const done = (await step(w, 'achaccount', { Digits: ACCOUNT })).body;
+    expect(done).toContain('is on its way');
+    expect(done).toContain('To get a receipt by text message, press 1');
+    expect(w.calls.find(c => c.name === 'donor_line_begin_bank')!.args).toMatchObject({ p_account_type: 'Savings', p_recurring: { frequency: 'monthly', count: null } });
+    expect(JSON.parse(w.fetches.find(f => f.url.includes('cardknox'))!.init.body)).toMatchObject({ xCommand: 'check:sale', xAccountType: 'Savings' });
+    expect(w.calls.find(c => c.name === 'record_gateway_result')!.args.p_result.xToken).toBe('sola-bank-token-sample');
   });
 
-  it('option 3: a bank account not entered closes the attempt; declining the authorization goes back to the menu', async () => {
-    const w = world({ page: achPage() });
-    await toReviewWithEmail(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '3' }); await step(w, 'achtype', { Digits: '1' });
+  it('option 3: a recurring gift that starts later only saves the account (check:save, no amount)', async () => {
+    const w = world({ page: achPage(), sola: BANK_OK, record: bankRecord, begin: () => ({ id: 'gw-bank', token: 'pub-3', total: 50, kind: 'save' }) });
+    await toReviewBank(w, '2'); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '3' });
+    await step(w, 'achtype', { Digits: '1' }); await step(w, 'achok', { Digits: '1' }); await step(w, 'achrouting', { Digits: ROUTING });
+    expect((await step(w, 'achaccount', { Digits: ACCOUNT })).body).toContain('Your bank account ending in 6 7 8 9 is saved, and your first gift will be taken on the start date.');
+    const sola = JSON.parse(w.fetches.find(f => f.url.includes('cardknox'))!.init.body);
+    expect(sola.xCommand).toBe('check:save');
+    expect(sola.xAmount).toBeUndefined();
+  });
+
+  it('option 3: a refusal from Sola offers another try; declining the authorization goes back to the menu', async () => {
+    const w = world({ page: achPage(), sola: { xResult: 'D', xError: 'Invalid routing number' }, record: bankRecord });
+    await toReviewBank(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '3' }); await step(w, 'achtype', { Digits: '1' });
     expect((await step(w, 'achok', { Digits: '2' })).body).toContain('To pay by credit or debit card, press 1. To pay from a bank account, press 3.');
-    await step(w, 'method', { Digits: '3' }); await step(w, 'achtype', { Digits: '3' });
-    expect((await step(w, 'achok', { Digits: '1' })).body).toContain('bankAccountType="commercial-checking"');
-    const r = (await step(w, 'achpaid', { Result: 'payment-connector-error' })).body;
-    expect(r).toContain("We couldn't take that bank account.");
-    expect(w.calls.find(c => c.name === 'donor_line_abandon')!.args).toEqual({ p_org: ORG, p_id: 'gw-ach', p_reason: 'Bank account not entered (payment-connector-error)' });
+    await step(w, 'method', { Digits: '3' }); await step(w, 'achtype', { Digits: '1' }); await step(w, 'achok', { Digits: '1' });
+    await step(w, 'achrouting', { Digits: ROUTING });
+    const r = (await step(w, 'achaccount', { Digits: ACCOUNT })).body;
+    expect(r).toContain("The bank account wasn't accepted (Invalid routing number).");
+    expect(r).toContain('To try again or pay another way, press 1');
+    expect(await w.deps.rpc('donor_line_fund_take', { p_call: CALL })).toBeNull();   // nothing left held
+  });
+
+  it('option 3 isn\'t offered when the page doesn\'t take bank payments', async () => {
+    const w = world({ page: fundPage(['OJC']) });
+    await toReviewBank(w);
+    expect((await step(w, 'review', { Digits: '1' })).body).not.toContain('press 3');
   });
 });
