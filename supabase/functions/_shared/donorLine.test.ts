@@ -15,7 +15,10 @@ const nodeSig = (url: string, form: URLSearchParams, token: string) =>
   createHmac('sha1', token).update(url + [...form.keys()].sort().map(k => k + form.get(k)).join('')).digest('base64');
 
 interface World { deps: Deps; calls: { name: string; args: any }[]; fetches: { url: string; init: any }[]; state: Record<string, any> }
-function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: any }; sola?: any; record?: (a: any) => any; begin?: (a: any) => any; recurring?: boolean } = {}): World {
+// The standard charity card prefixes every organization starts with (sample copy of the seeded list).
+const STANDARD = [{ prefix: '659997', program: 'Pledger' }, { prefix: '659999', program: 'Donors Fund' }, { prefix: '6900', program: 'OJC' }, { prefix: '8628', program: 'Matbia' }];
+function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: any }; sola?: any; record?: (a: any) => any; begin?: (a: any) => any; recurring?: boolean;
+                    prefixes?: any[] } = {}): World {
   const calls: World['calls'] = []; const fetches: World['fetches'] = [];
   const state: Record<string, any> = {};
   const fund: Record<string, any> = {};
@@ -38,6 +41,10 @@ function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: a
       case 'org_stripe_key': return 'sk_test_SAMPLEsample0000';
       case 'record_gateway_result': return o.record ? o.record(args) : { status: args.p_result.xResult === 'A' ? 'approved' : 'declined', amount: 37.6, masked_card: 'xxxxxxxxxxxx1111', ref_num: 'pi_Sample1' };
       case 'request_receipt': case 'donor_line_abandon': return null;
+      case 'donor_line_prefixes': return o.prefixes ?? STANDARD;
+      case 'donor_line_ach_wording': return 'I authorize Sample Org to debit my bank account through the ACH network for the amount shown above, and on the schedule shown above.';
+      case 'donor_line_begin_ach': return { id: 'gw-ach', token: 'pub-2', total: 50, kind: 'sale' };
+      case 'donor_line_ach_started': return { status: 'approved', amount: 50, masked_card: 'xxxxx6789', ref_num: 'pi_SampleAch1' };
     }
     throw new Error(`unexpected rpc ${name}`);
   };
@@ -45,6 +52,7 @@ function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: a
     fetches.push({ url, init });
     if (url === 'https://x1.cardknox.com/gatewayjson') return new Response(JSON.stringify(o.sola ?? { xResult: 'A', xRefNum: 'SOLA77', xMaskedCardNumber: '6xxxxxxxxxxx5678', xCardType: 'Pledger' }), { status: 200 });
     if (url === 'https://api.stripe.com/v1/customers') return new Response(JSON.stringify({ id: 'cus_Sample1' }), { status: 200 });
+    if (url.startsWith('https://api.stripe.com/v1/payment_methods/')) return new Response(JSON.stringify({ id: 'pm_SampleBank1' }), { status: 200 });
     if (url === 'https://api.stripe.com/v1/payment_intents') {
       const r = o.stripe ?? { status: 200, body: { id: 'pi_Sample1', status: 'succeeded', amount: 3760, amount_received: 3760,
         payment_method: { id: 'pm_SampleCard1', card: { brand: 'visa', last4: '1111', exp_month: 12, exp_year: 2030 } } } };
@@ -200,6 +208,7 @@ describe('donor phone line', () => {
     expect(fn).toContain("console.error('donate-line: step %s failed: %s', u.searchParams.get('step') ?? 'start', e instanceof Error ? e.name : 'error');");
     expect(lib).not.toMatch(/console\./);
     expect(lib).not.toMatch(/PaymentCardNumber|SecurityCode|ExpirationDate/);   // never read; the card stays at Twilio and Stripe
+    expect(lib).not.toMatch(/BankAccountNumber|BankRoutingNumber/);              // nor the bank account's numbers
     expect(lib).not.toMatch(/vault|enigma/i);
     // Sola is only for charity cards: its one request is grant:Recommendation; credit cards go to Stripe through <Pay>.
     expect(lib.match(/xCommand: '[^']+'/g)).toEqual(["xCommand: 'grant:Recommendation'"]);
@@ -217,13 +226,16 @@ describe('donor phone line', () => {
     return (await step(w, 'heard', { Digits: '1' })).body;
   }
 
-  it('offers card or charity card, then takes a Pledger card by keypad and sends it to Sola', async () => {
+  it('offers card, charity card and "not sure"; option 2 finds Pledger from its prefix and sends it to Sola', async () => {
     const w = world({ page: fundPage(['OJC', 'Pledger', 'Donors Fund']) });
     expect(await toReview(w)).toContain('To confirm and enter your card, press 1');
-    expect((await step(w, 'review', { Digits: '1' })).body).toContain('To pay by credit or debit card, press 1. To pay with a charity card, such as OJC or Pledger or Donors Fund, press 2.');
-    expect((await step(w, 'method', { Digits: '2' })).body).toContain('For OJC, press 1. For Pledger, press 2. For Donors Fund, press 3.');
-    expect((await step(w, 'fund', { Digits: '2' })).body).toContain('Enter the Pledger card number');
-    expect((await step(w, 'fundcard', { Digits: '6599973975864259' })).body).toContain("Enter the Pledger card's expiry date");
+    const menu = (await step(w, 'review', { Digits: '1' })).body;
+    expect(menu).toContain("To pay by credit or debit card, press 1. To pay with a charity card, such as OJC or Pledger or Donors Fund, press 2. If you're not sure whether your card is a credit card or a charity card, press 4.");
+    expect(menu).not.toContain('press 3');   // the page doesn't take bank accounts
+    expect(w.calls.find(c => c.name === 'donor_line_prefixes')!.args).toEqual({ p_org: ORG });
+    expect((await step(w, 'method', { Digits: '2' })).body).toContain('Enter your charity card number');
+    // 659997... is Pledger's prefix: no program menu.
+    expect((await step(w, 'dafnum', { Digits: '6599973975864259' })).body).toContain("Enter the Pledger card's expiry date");
     expect((await step(w, 'fundexp', { Digits: '1330' })).body).toContain("That isn't an expiry date");
     expect((await step(w, 'fundexp', { Digits: '0329' })).body).toContain("Enter the Pledger card's CVV");
     const done = (await step(w, 'fundcvv', { Digits: '1234' })).body;
@@ -242,7 +254,7 @@ describe('donor phone line', () => {
     const w = world({ page: fundPage(['Donors Fund']) });
     await toReview(w);
     expect((await step(w, 'review', { Digits: '1' })).body).toContain('such as Donors Fund, press 2');
-    expect((await step(w, 'method', { Digits: '2' })).body).toContain('Enter the Donors Fund card number');   // the only fund: no list
+    expect((await step(w, 'method', { Digits: '2' })).body).toContain('Enter your Donors Fund card number');   // the only fund: no list
     expect((await step(w, 'fundcard', { Digits: '6599992999456587' })).body).toContain('Enter the Donors Fund CVV (3 digits).');
     expect((await step(w, 'fundcvv', { Digits: '1234' })).body).toContain('Enter the Donors Fund CVV (3 digits).');
     await step(w, 'fundcvv', { Digits: '123' });
@@ -269,5 +281,187 @@ describe('donor phone line', () => {
     expect(r).toContain('such as OJC, press 2');
     expect(r).not.toContain('Fidelity');
   });
-});
 
+  // Round 3 (Shulim, 2026-12-27): prefixes, "not sure", and bank accounts.
+  it('option 2 turns away a payment card before Sola and never keeps it; an unlisted charity number asks which program', async () => {
+    const w = world({ page: fundPage(['OJC', 'Pledger', 'Matbia']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '2' });
+    const visa = (await step(w, 'dafnum', { Digits: '4111111111111111' })).body;
+    expect(visa).toContain("That's a Visa card number, not a charity card. To pay by credit or debit card, press 1.");
+    expect(w.calls.some(c => c.name === 'donor_line_fund_put')).toBe(false);
+    expect(JSON.stringify(w.calls.filter(c => c.name === 'donor_line_put'))).not.toContain('4111111111111111');
+    for (const n of ['5105105105105100', '378282246310005', '6011111111111117']) {
+      await step(w, 'method', { Digits: '2' });
+      expect((await step(w, 'dafnum', { Digits: n })).body).toMatch(/That's a (Mastercard|American Express|Discover) card number/);
+    }
+    // A Matbia card with no prefix on the list: kept (encrypted), and the caller says which card it is.
+    await step(w, 'method', { Digits: '2' });
+    expect((await step(w, 'dafnum', { Digits: '8123456789012345' })).body).toContain('Which charity card is it? For OJC, press 1. For Pledger, press 2. For Matbia, press 3.');
+    expect((await step(w, 'fund', { Digits: '3' })).body).toContain("Enter the Matbia card's expiry date");
+    await step(w, 'fundexp', { Digits: '0329' });
+    expect(JSON.parse(w.fetches.find(f => f.url === 'https://x1.cardknox.com/gatewayjson')!.init.body)).toMatchObject({ xCardNum: '8123456789012345', xExp: '0329' });
+    expect(w.calls.find(c => c.name === 'donor_line_begin_method')!.args).toMatchObject({ p_method: 'daf', p_program: 'Matbia' });
+  });
+
+  it('option 2: a 65 number not on the list (Discover\'s range, where charity cards sit) asks which program instead of refusing', async () => {
+    const w = world({ page: fundPage(['OJC', 'Pledger']), prefixes: [{ prefix: '6900', program: 'OJC' }] });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '2' });
+    expect((await step(w, 'dafnum', { Digits: '6599973975864259' })).body).toContain('Which charity card is it?');
+  });
+
+  it('option 4 asks only for the first four digits: a charity prefix goes on to the rest of the number and Sola', async () => {
+    const w = world({ page: fundPage(['OJC', 'Pledger', 'Donors Fund']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' });
+    const ask = (await step(w, 'method', { Digits: '4' })).body;
+    expect(ask).toContain('Enter only the first four digits of your card.');
+    expect(ask).toMatch(/<Gather input="dtmf" numDigits="4"[^>]*action="donate-line\?step=probe"/);
+    expect((await step(w, 'probe', { Digits: '6900' })).body).toContain("That's a OJC card. Enter the rest of the OJC card number, after the first four digits, then press pound.");
+    expect((await step(w, 'fundrest', { Digits: '664467242419' })).body).toContain("Enter the OJC card's expiry date");
+    await step(w, 'fundexp', { Digits: '0329' });
+    expect(JSON.parse(w.fetches.find(f => f.url === 'https://x1.cardknox.com/gatewayjson')!.init.body)).toMatchObject({ xCardNum: '6900664467242419', xExp: '0329' });
+    // The first digits were held encrypted, then the whole number; never in the call's answers.
+    expect(w.calls.filter(c => c.name === 'donor_line_fund_put').map(c => c.args.p_part)).toEqual([{ lead: '6900' }, { card: '6900664467242419' }, { exp: '0329' }]);
+    expect(JSON.stringify(w.calls.filter(c => c.name === 'donor_line_put'))).not.toMatch(/6900664|"lead"/);
+  });
+
+  it('option 4: a prefix shared by programs (6599) asks for two more digits, then the rest', async () => {
+    const w = world({ page: fundPage(['OJC', 'Pledger', 'Donors Fund']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '4' });
+    const more = (await step(w, 'probe', { Digits: '6599' })).body;
+    expect(more).toContain('Now enter the next 2 digits of your card.');
+    expect(more).toMatch(/numDigits="2"[^>]*step=probe2/);
+    expect((await step(w, 'probe2', { Digits: '97' })).body).toContain("That's a Pledger card. Enter the rest of the Pledger card number, after the first six digits");
+    expect((await step(w, 'fundrest', { Digits: '3975864259' })).body).toContain("Enter the Pledger card's expiry date");
+    await step(w, 'fundexp', { Digits: '0329' }); await step(w, 'fundcvv', { Digits: '123' });
+    expect(JSON.parse(w.fetches.find(f => f.url === 'https://x1.cardknox.com/gatewayjson')!.init.body)).toMatchObject({ xCardNum: '6599973975864259' });
+  });
+
+  it('option 4: anything that isn\'t a charity prefix goes to <Pay>, after at most six digits, and nothing is kept', async () => {
+    for (const [first, next] of [['4111', null], ['5105', null], ['6011', null]] as const) {
+      const w = world({ page: fundPage(['OJC', 'Pledger', 'Donors Fund']) });
+      await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '4' });
+      let r = (await step(w, 'probe', { Digits: first })).body;
+      if (next) r = (await step(w, 'probe2', { Digits: next })).body;
+      expect(r).toContain("That's a credit or debit card. Your card will be charged $37.60. Please enter your card when asked.");
+      expect(r).toMatch(/<Pay paymentConnector="StripeConn" chargeAmount="0" tokenType="payment-method"/);
+      expect(w.calls.find(c => c.name === 'donor_line_begin_method')!.args).toMatchObject({ p_method: 'card' });
+      // The 4 (or 6) digits never reached Sola or the call's answers, and nothing is left held.
+      expect(w.fetches.some(f => f.url.includes('cardknox'))).toBe(false);
+      expect(JSON.stringify(w.calls.filter(c => c.name === 'donor_line_put'))).not.toContain(first + (next ?? ''));
+      expect(await w.deps.rpc('donor_line_fund_take', { p_call: CALL })).toBeNull();
+    }
+  });
+
+  it('option 4: 6599 but neither Pledger\'s nor Donors Fund\'s six digits asks which card it is, credit card included', async () => {
+    let w = world({ page: fundPage(['OJC', 'Pledger', 'Donors Fund']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '4' }); await step(w, 'probe', { Digits: '6599' });
+    const ask = (await step(w, 'probe2', { Digits: '12' })).body;
+    expect(ask).toContain('For a Pledger card, press 1. For a Donors Fund card, press 2. For a credit or debit card, press 3.');
+    expect((await step(w, 'probepick', { Digits: '2' })).body).toContain("That's a Donors Fund card. Enter the rest of the Donors Fund card number, after the first six digits");
+    expect((await step(w, 'fundrest', { Digits: '1234567890' })).body).toContain('Enter the Donors Fund CVV (3 digits).');
+    await step(w, 'fundcvv', { Digits: '123' });
+    expect(JSON.parse(w.fetches.find(f => f.url === 'https://x1.cardknox.com/gatewayjson')!.init.body)).toMatchObject({ xCardNum: '6599121234567890', xCVV: '123' });
+    // A credit card after all: the six digits are dropped and <Pay> takes it.
+    w = world({ page: fundPage(['OJC', 'Pledger', 'Donors Fund']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '4' }); await step(w, 'probe', { Digits: '6599' });
+    await step(w, 'probe2', { Digits: '12' });
+    expect((await step(w, 'probepick', { Digits: '3' })).body).toMatch(/Please enter your card when asked.<\/Say><Pay /);
+    expect(await w.deps.rpc('donor_line_fund_take', { p_call: CALL })).toBeNull();
+    expect(w.fetches.some(f => f.url.includes('cardknox'))).toBe(false);
+  });
+
+  it('option 2: Matbia 8628 is found from its prefix; 6599 with neither six-digit prefix asks only Pledger or Donors Fund', async () => {
+    let w = world({ page: fundPage(['OJC', 'Pledger', 'Matbia', 'Donors Fund']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '2' });
+    expect((await step(w, 'dafnum', { Digits: '8628123456789012' })).body).toContain("Enter the Matbia card's expiry date");
+    w = world({ page: fundPage(['OJC', 'Pledger', 'Matbia', 'Donors Fund']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '2' });
+    const menu = (await step(w, 'dafnum', { Digits: '6599121234567890' })).body;
+    expect(menu).toContain('Which charity card is it? For Pledger, press 1. For Donors Fund, press 2.');
+    expect(menu).not.toContain('OJC');
+    expect((await step(w, 'fund', { Digits: '1' })).body).toContain("Enter the Pledger card's expiry date");
+  });
+
+  it('option 4 isn\'t offered without prefixes; a wrong entry asks again', async () => {
+    let w = world({ page: fundPage(['OJC']), prefixes: [] });
+    await toReview(w);
+    expect((await step(w, 'review', { Digits: '1' })).body).not.toContain('press 4');
+    w = world({ page: fundPage(['OJC']) });
+    await toReview(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '4' });
+    expect((await step(w, 'probe', { Digits: '69' })).body).toContain('Enter only the first four digits of your card.');
+  });
+
+  // Bank accounts: a page that takes them, a one-time gift and an email.
+  const achPage = () => ({ ...fundPage([]), payments: { ready: true, daf: [], ach: true } });
+  async function toReviewWithEmail(w: World, freq = '1') {
+    await step(w, null); await step(w, 'campaign', { Digits: '1001' }); await step(w, 'amount', { Digits: '50' }); await step(w, 'freq', { Digits: freq });
+    if (freq !== '1') await step(w, 'count', { Digits: '' });
+    await step(w, 'heard', { SpeechResult: 'sample' }); await step(w, 'confirm', { Digits: '1' });
+    await step(w, 'heard', { SpeechResult: 'donor' }); await step(w, 'confirm', { Digits: '1' });
+    await step(w, 'field', { Digits: '1' });
+    await step(w, 'heard', { SpeechResult: 'sample dot donor at example dot org' }); await step(w, 'confirm', { Digits: '1' });
+    await step(w, 'heard', { Digits: '1' }); await step(w, 'field', { Digits: '11219' });
+    return (await step(w, 'heard', { Digits: '1' })).body;
+  }
+  const MICRO = { status: 200, body: { id: 'pi_SampleAch1', status: 'requires_action', amount: 5000, next_action: { type: 'verify_with_microdeposits' },
+    payment_method: { id: 'pm_SampleBank1', us_bank_account: { last4: '6789', bank_name: 'STRIPE TEST BANK' } } } };
+
+  it('option 3: a bank account through <Pay> ACH to Stripe, verified by micro-deposits, recorded as a pending gift', async () => {
+    const w = world({ page: achPage(), stripe: MICRO });
+    await toReviewWithEmail(w);
+    expect((await step(w, 'review', { Digits: '1' })).body).toContain('To pay by credit or debit card, press 1. To pay from a bank account, press 3.');
+    expect((await step(w, 'method', { Digits: '3' })).body).toContain('For a personal checking account, press 1. For a personal savings account, press 2. For a business checking account, press 3.');
+    const wording = (await step(w, 'achtype', { Digits: '1' })).body;
+    expect(wording).toContain('I authorize Sample Org to debit my bank account through the ACH network for the amount of $50.00, and on the schedule you heard.');
+    expect(wording).toContain('To agree and enter your bank account, press 1. To choose another way to pay, press 2.');
+    const pay = (await step(w, 'achok', { Digits: '1' })).body;
+    expect(w.calls.find(c => c.name === 'donor_line_begin_ach')!.args).toMatchObject({ p_org: ORG, p_call: CALL, p_campaign: '1001', p_amount: 50, p_account_type: 'Checking',
+      p_donor: { email: 'sample.donor@example.org' } });
+    expect(pay).toContain('$50.00 will be taken from the account once you confirm it.');
+    expect(pay).toMatch(/<Pay paymentConnector="StripeConn" paymentMethod="ach-debit" bankAccountType="consumer-checking" chargeAmount="0" tokenType="payment-method"[^>]*action="donate-line\?step=achpaid"\/>/);
+
+    const done = (await step(w, 'achpaid', { Result: 'success', PaymentToken: 'pm_SampleBank1', BankAccountNumber: '*******89' })).body;
+    expect(done).toContain('Your gift of $50.00 from your bank account ending in 6 7 8 9 is recorded. In one to two business days, two small deposits will arrive');
+    expect(done).toContain('Your gift is taken from the account once you confirm.');
+    // Stripe: a customer, the donor's email on the payment method (for the micro-deposit email), then the PaymentIntent.
+    const billing = w.fetches.find(f => f.url.includes('/payment_methods/pm_SampleBank1'))!;
+    expect(Object.fromEntries(billing.init.body)).toEqual({ 'billing_details[name]': 'Sample Donor', 'billing_details[email]': 'sample.donor@example.org' });
+    const pi = Object.fromEntries(w.fetches.find(f => f.url.endsWith('/payment_intents'))!.init.body);
+    // The amount is the claimed transaction's (the mock claim's $37.60), in cents.
+    expect(pi).toMatchObject({ amount: '3760', currency: 'usd', customer: 'cus_Sample1', payment_method: 'pm_SampleBank1', 'payment_method_types[]': 'us_bank_account',
+      'payment_method_options[us_bank_account][verification_method]': 'microdeposits', 'mandate_data[customer_acceptance][type]': 'offline', confirm: 'true' });
+    expect(w.calls.find(c => c.name === 'donor_line_ach_started')!.args).toEqual({ p_org: ORG, p_id: 'gw-ach', p_state: 'verifying',
+      p_result: { xResult: 'A', xRefNum: 'pi_SampleAch1', xAuthAmount: '50.00', xMaskedAccountNumber: 'xxxxx6789', xCardType: 'STRIPE TEST BANK' } });
+    expect(w.calls.some(c => c.name === 'record_gateway_result')).toBe(false);
+    expect(w.fetches.some(f => f.url.includes('cardknox'))).toBe(false);
+  });
+
+  it('option 3 is only for one-time gifts with an email; a bank account Stripe won\'t take is a decline with another try', async () => {
+    let w = world({ page: achPage() });
+    await toReviewWithEmail(w, '2');
+    expect((await step(w, 'review', { Digits: '1' })).body).not.toContain('press 3');   // recurring: straight to the card
+    w = world({ page: achPage() });
+    await toReview(w);   // no email given
+    expect((await step(w, 'review', { Digits: '1' })).body).not.toContain('press 3');
+    w = world({ page: achPage(), stripe: { status: 402, body: { error: { type: 'invalid_request_error', message: 'The account number is invalid.' } } } });
+    await toReviewWithEmail(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '3' });
+    await step(w, 'achtype', { Digits: '2' });
+    await step(w, 'achok', { Digits: '1' });
+    expect(w.calls.find(c => c.name === 'donor_line_begin_ach')!.args.p_account_type).toBe('Savings');
+    const r = (await step(w, 'achpaid', { Result: 'success', PaymentToken: 'pm_SampleBank1' })).body;
+    expect(r).toContain("That bank account couldn't be used.");
+    expect(r).toContain('To try again or pay another way, press 1');
+    expect(w.calls.find(c => c.name === 'record_gateway_result')!.args.p_result).toMatchObject({ xResult: 'D', xError: 'The account number is invalid.' });
+  });
+
+  it('option 3: a bank account not entered closes the attempt; declining the authorization goes back to the menu', async () => {
+    const w = world({ page: achPage() });
+    await toReviewWithEmail(w); await step(w, 'review', { Digits: '1' }); await step(w, 'method', { Digits: '3' }); await step(w, 'achtype', { Digits: '1' });
+    expect((await step(w, 'achok', { Digits: '2' })).body).toContain('To pay by credit or debit card, press 1. To pay from a bank account, press 3.');
+    await step(w, 'method', { Digits: '3' }); await step(w, 'achtype', { Digits: '3' });
+    expect((await step(w, 'achok', { Digits: '1' })).body).toContain('bankAccountType="commercial-checking"');
+    const r = (await step(w, 'achpaid', { Result: 'payment-connector-error' })).body;
+    expect(r).toContain("We couldn't take that bank account.");
+    expect(w.calls.find(c => c.name === 'donor_line_abandon')!.args).toEqual({ p_org: ORG, p_id: 'gw-ach', p_reason: 'Bank account not entered (payment-connector-error)' });
+  });
+});

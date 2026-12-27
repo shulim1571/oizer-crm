@@ -254,4 +254,127 @@ describe('donor phone line', () => {
     const [rec] = (await db.query<Record<string, any>>(`select status, next_charge from public.recurring_donations where id = $1`, [r.recurring_id])).rows;
     expect(rec).toEqual({ status: 'cancelled', next_charge: null });
   });
+
+  // Round 3 (Shulim, 2026-12-27): charity card prefixes and bank accounts by phone.
+  it('every organization starts with the standard charity card prefixes; the Super Admin changes them, admins see them', async () => {
+    const list = () => rows<Record<string, any>>(db, ADMIN, `select prefix, program from public.charity_card_prefixes_list()`);
+    expect(await list()).toEqual([{ prefix: '659999', program: 'Donors Fund' }, { prefix: '8628', program: 'Matbia' }, { prefix: '6900', program: 'OJC' }, { prefix: '659997', program: 'Pledger' }]);
+    const id = (await rows<{ id: string }>(db, ADMIN, `select public.save_charity_card_prefix(null, ' 8123 ', 'Matbia') id`))[0].id;
+    expect(await list()).toContainEqual({ prefix: '8123', program: 'Matbia' });
+    await sql(db, `select public.save_charity_card_prefix($1, '81234', 'Matbia')`, [id]);
+    expect((await list()).map(r => r.prefix)).toContain('81234');
+    for (const [p, why] of [['4111', /Visa, Mastercard/], ['5105', /Visa, Mastercard/], ['2221', /Visa, Mastercard/], ['3711', /Visa, Mastercard/], ['6011', /Visa, Mastercard/],
+                            ['6445', /Visa, Mastercard/], ['690', /4 to 6 digits/], ['6900123', /4 to 6 digits/], ['6900', /already on the list/]] as const) {
+      await expect(sql(db, `select public.save_charity_card_prefix(null, $1, 'OJC')`, [p])).rejects.toThrow(why);
+    }
+    await expect(sql(db, `select public.save_charity_card_prefix(null, '7001', 'Fidelity')`)).rejects.toThrow(/Choose OJC, Pledger, Matbia or Donors Fund/);
+    await sql(db, `select public.delete_charity_card_prefix($1)`, [id]);
+    expect((await list()).map(r => r.prefix)).not.toContain('81234');
+    // The phone line's copy, longest first; server only.
+    expect((await rows<Record<string, any>>(db, 'service_role', `select * from public.donor_line_prefixes($1)`, [OIZER])).map(r => r.prefix)).toEqual(['659997', '659999', '6900', '8628']);
+    await expect(rows(db, ADMIN, `select * from public.donor_line_prefixes($1)`, [OIZER])).rejects.toThrow(/permission denied/);
+    await expect(rows(db, ADMIN, `select * from public.charity_card_prefixes`)).rejects.toThrow(/permission denied/);
+    // Admins see; only the Super Admin changes; fundraisers don't see.
+    await db.query(`update public.org_members set role = 'admin' where user_id = $1`, [ADMIN]);
+    expect(await list()).toHaveLength(4);
+    await expect(sql(db, `select public.save_charity_card_prefix(null, '8123', 'Matbia')`)).rejects.toThrow(/Only the Super Admin/);
+    await expect(sql(db, `select public.delete_charity_card_prefix(gen_random_uuid())`)).rejects.toThrow(/Only the Super Admin/);
+    await expect(rows(db, MANAGER_1, `select * from public.charity_card_prefixes_list()`)).rejects.toThrow();
+  });
+
+  it('a new organization gets the standard prefixes too', async () => {
+    const other = '00000000-0000-4000-8000-0000000000cc';
+    await db.query(`insert into public.organizations (id, name, slug) values ($1, 'Sample New Org', 'sample-new-org')`, [other]);
+    expect((await rows<Record<string, any>>(db, 'service_role', `select * from public.donor_line_prefixes($1)`, [other])).length).toBe(4);
+  });
+
+  const achGift = async (email: string | null = 'sample.donor@example.org') => {
+    await save(db);
+    await sql(db, `select public.save_payment_options(true, '{}', null)`);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    return (await svc(db, `select public.donor_line_begin_ach($1, $2, '1001', 50, false, $3, '{}', 'Checking') r`,
+      [OIZER, CALL, JSON.stringify({ ...DONOR, email })])).r;
+  };
+  const started = async (g: any, state = 'verifying') => {
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id]);
+    return (await svc(db, `select public.donor_line_ach_started($1, $2, $3, $4) r`, [OIZER, g.id,
+      JSON.stringify({ xResult: 'A', xRefNum: 'pi_SampleAch1', xAuthAmount: '50.00', xMaskedAccountNumber: 'xxxxx6789', xCardType: 'STRIPE TEST BANK' }), state])).r;
+  };
+  const gw = async (id: string) => (await db.query<Record<string, any>>(`select status, method, stripe_ach, settlement, ach_consent, requested_email, return_reason from public.gateway_transactions where id = $1`, [id])).rows[0];
+  const dn = async (id: string) => (await db.query<Record<string, any>>(`select status, notes, reversal_reason, campaign_id from public.donations where id = $1`, [id])).rows[0];
+
+  it('a phone bank gift: the page must take bank payments, an email is needed, and the caller\'s agreement is kept', async () => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    await expect(svc(db, `select public.donor_line_begin_ach($1, $2, '1001', 50, false, $3, '{}', 'Checking')`, [OIZER, CALL, JSON.stringify(DONOR)]))
+      .rejects.toThrow(/doesn't take bank payments/);
+    await expect(achGift(null)).rejects.toThrow(/needs an email address/);
+    await expect(svc(db, `select public.donor_line_begin_ach($1, $2, '1001', 50, false, $3, '{}', 'Brokerage')`, [OIZER, CALL, JSON.stringify(DONOR)]))
+      .rejects.toThrow(/Choose checking or savings/);
+    const g = await achGift();
+    const t = await gw(g.id);
+    expect(t).toMatchObject({ method: 'ach', status: 'pending', requested_email: 'Phone donation line' });
+    expect(t.ach_consent).toMatchObject({ by: 'donor by phone', caller: '+17185550123', account_type: 'Checking', name: 'Sample Donor', last4: null, processor: 'Stripe' });
+    expect(t.ach_consent.wording).toMatch(/I authorize .* to debit my bank account/);
+    expect((await svc(db, `select public.donor_line_ach_wording($1) w`, [OIZER])).w).toBe(t.ach_consent.wording);
+  });
+
+  it('waits as pending until the donor confirms the micro-deposits, then counts, then settles', async () => {
+    const g = await achGift();
+    const r = await started(g);
+    expect(r).toMatchObject({ status: 'approved', ref_num: 'pi_SampleAch1', stripe_ach: 'verifying', settlement: 'pending' });
+    expect((await gw(g.id)).ach_consent.last4).toBe('6789');
+    expect(await dn(r.donation_id)).toMatchObject({ status: 'pending' });
+    expect((await dn(r.donation_id)).notes).toContain('Waiting for the donor to confirm the bank account');
+    expect(await rows(db, 'service_role', `select id, ref_num, stripe_ach from public.stripe_ach_due(10)`)).toEqual([{ id: g.id, ref_num: 'pi_SampleAch1', stripe_ach: 'verifying' }]);
+    expect((await svc(db, `select public.record_stripe_ach($1, $2, 'verifying') s`, [OIZER, g.id])).s).toBe('verifying');
+    expect((await svc(db, `select public.record_stripe_ach($1, $2, 'processing') s`, [OIZER, g.id])).s).toBe('processing');
+    const d = await dn(r.donation_id);
+    expect(d.status).toBe('completed');
+    expect(d.notes).not.toContain('Waiting for the donor');
+    expect(d.notes).toContain('Bank account confirmed');
+    expect((await svc(db, `select public.record_stripe_ach($1, $2, 'succeeded') s`, [OIZER, g.id])).s).toBe('done');
+    expect(await gw(g.id)).toMatchObject({ stripe_ach: 'done', settlement: 'settled' });
+    expect(await rows(db, 'service_role', `select * from public.stripe_ach_due(10)`)).toEqual([]);
+  });
+
+  it('never confirmed: the gift is marked failed and nothing was taken; returned after the debit: on the Task Sheet', async () => {
+    let g = await achGift();
+    let r = await started(g);
+    await svc(db, `select public.record_stripe_ach($1, $2, 'failed', 'Microdeposit verification timed out.')`, [OIZER, g.id]);
+    expect(await dn(r.donation_id)).toMatchObject({ status: 'failed', reversal_reason: 'Bank account never confirmed' });
+    expect(await gw(g.id)).toMatchObject({ stripe_ach: 'done', settlement: null, return_reason: 'Microdeposit verification timed out.' });
+
+    await db.query(`delete from public.donor_line_calls`);
+    g = await achGift();
+    r = await started(g, 'processing');
+    expect((await dn(r.donation_id)).status).toBe('completed');   // already verified: counts now, like a Sola debit
+    await svc(db, `select public.record_stripe_ach($1, $2, 'failed', 'Insufficient funds')`, [OIZER, g.id]);
+    expect(await dn(r.donation_id)).toMatchObject({ status: 'returned', reversal_reason: 'Bank returned the ACH debit' });
+    expect(await gw(g.id)).toMatchObject({ settlement: 'returned', return_reason: 'Insufficient funds' });
+    const [task] = (await db.query<Record<string, any>>(`select task_type, summary from public.task_items where task_key = $1`, [`ach_returned:${r.donation_id}`])).rows;
+    expect(task.task_type).toBe('ach_returned');
+    expect(task.summary).toContain('Insufficient funds');
+  });
+
+  it('a campaign closed while the donor confirms: the gift lands unattributed', async () => {
+    const g = await achGift();
+    const r = await started(g);
+    await db.query(`update public.campaigns set status = 'closed' where org_id = $1 and id = '1001'`, [OIZER]);
+    await svc(db, `select public.record_stripe_ach($1, $2, 'processing')`, [OIZER, g.id]);
+    expect(await dn(r.donation_id)).toMatchObject({ status: 'completed', campaign_id: null });
+  });
+
+  it('the bank helpers are for the server only, and only take phone bank gifts', async () => {
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select public.donor_line_ach_wording($1)`, [OIZER])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select * from public.stripe_ach_due(5)`)).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.record_stripe_ach($1, gen_random_uuid(), 'failed')`, [OIZER])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.donor_line_ach_started($1, gen_random_uuid(), '{}', 'verifying')`, [OIZER])).rejects.toThrow(/permission denied/);
+    }
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550123', '{}')`, [CALL, OIZER]);
+    const card = (await svc(db, `select public.donor_line_begin($1, $2, '1001', 36, false, $3, '{}', null) r`, [OIZER, CALL, JSON.stringify(DONOR)])).r;
+    await expect(svc(db, `select public.donor_line_ach_started($1, $2, '{"xResult":"A"}', 'verifying')`, [OIZER, card.id])).rejects.toThrow(/Not a phone bank payment/);
+  });
 });

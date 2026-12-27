@@ -16,15 +16,17 @@ export interface StripeDonor { name: string; email?: string | null; phone?: stri
 export interface Gift { kind: 'sale' | 'save'; amount: number; invoice: string; description?: string | null; recurring: boolean }
 export type Result = Record<string, string>;
 
-/** Stripe's form encoding, with nested keys (metadata[invoice], expand[]). */
+/** Stripe's form encoding, with nested keys at any depth (metadata[invoice], expand[],
+ *  payment_method_options[us_bank_account][verification_method]). */
 export function form(fields: Record<string, unknown>): URLSearchParams {
   const p = new URLSearchParams();
-  for (const [k, v] of Object.entries(fields)) {
-    if (v === undefined || v === null || v === '') continue;
+  const add = (k: string, v: unknown) => {
+    if (v === undefined || v === null || v === '') return;
     if (Array.isArray(v)) v.forEach(x => p.append(`${k}[]`, String(x)));
-    else if (typeof v === 'object') for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) { if (v2 != null && v2 !== '') p.append(`${k}[${k2}]`, String(v2)); }
+    else if (typeof v === 'object') for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) add(`${k}[${k2}]`, v2);
     else p.append(k, String(v));
-  }
+  };
+  for (const [k, v] of Object.entries(fields)) add(k, v);
   return p;
 }
 
@@ -154,4 +156,63 @@ export async function reverse(f: Fetch, secret: string, r: Reversal): Promise<Re
   // A card refund is usually "succeeded" at once, or "pending" while the bank takes it: either way Stripe has it.
   if (['succeeded', 'pending'].includes(String(x.body.status))) return { xResult: 'A', xRefNum: String(x.body.id), xAuthAmount: (Number(x.body.amount) / 100).toFixed(2) };
   return { xResult: 'D', xRefNum: String(x.body.id), xError: `Stripe couldn't refund it (${x.body.failure_reason ?? x.body.status})` };
+}
+
+// ---------------------------------------------------------------------------
+// Bank accounts (ACH) by phone (Shulim, 2026-12-27)
+// ---------------------------------------------------------------------------
+export type AchState = 'verifying' | 'processing';
+
+/**
+ * A one-time bank gift from the phone line, with the PaymentMethod id <Pay paymentMethod="ach-debit"> returned. A bank
+ * account keyed in on a call can only be verified by micro-deposits: Stripe sends two small deposits and emails the
+ * donor a link to confirm them (so the donor's email goes on the payment method), and the PaymentIntent, confirmed
+ * now with the caller's spoken-and-keyed agreement (an offline mandate), debits the account once it's confirmed.
+ *  - { state: "verifying" } waiting for the donor to confirm the deposits; nothing taken yet
+ *  - { state: "processing" } already verified; the debit is on its way
+ * Idempotency keys come from the invoice, so a retried request never debits twice.
+ */
+export async function phoneAch(f: Fetch, secret: string, pm: string, g: { amount: number; invoice: string; description?: string | null },
+                               d: StripeDonor & { email: string }): Promise<{ result: Result; state?: AchState }> {
+  if (!PM_ID.test(pm)) return { result: { xResult: 'E', xError: 'No bank account came back from the call' } };
+  const c = await call(f, secret, 'customers', { name: d.name, email: d.email, phone: d.phone, metadata: { invoice: g.invoice, source: 'FundBase phone line' } }, `${g.invoice}-customer`);
+  if (!c.ok) return { result: refused(c.status, c.body) };
+  const m = await call(f, secret, `payment_methods/${pm}`, { billing_details: { name: d.name, email: d.email } }, `${g.invoice}-billing`);
+  if (!m.ok) return { result: refused(m.status, m.body) };
+  const p = await call(f, secret, 'payment_intents', {
+    amount: cents(g.amount), currency: 'usd', customer: c.body.id, payment_method: pm, payment_method_types: ['us_bank_account'],
+    payment_method_options: { us_bank_account: { verification_method: 'microdeposits' } },
+    mandate_data: { customer_acceptance: { type: 'offline' } }, confirm: true,
+    description: g.description, metadata: { invoice: g.invoice, source: 'FundBase phone line' }, expand: ['payment_method'],
+  }, `${g.invoice}-charge`);
+  if (!p.ok) return { result: refused(p.status, p.body) };
+  const pi = p.body;
+  const bank = pi.payment_method?.us_bank_account ?? {};
+  const account: Result = {
+    ...(bank.last4 ? { xMaskedAccountNumber: `xxxxx${bank.last4}` } : {}),
+    ...(bank.bank_name ? { xCardType: String(bank.bank_name) } : {}),
+  };
+  const state: AchState | null = pi.status === 'requires_action' && pi.next_action?.type === 'verify_with_microdeposits' ? 'verifying'
+    : pi.status === 'processing' || pi.status === 'succeeded' ? 'processing' : null;
+  if (!state) {
+    return { result: { xResult: 'D', xRefNum: String(pi.id ?? ''), xError: String(pi.last_payment_error?.message ?? 'The bank account couldn\'t be used'), ...account } };
+  }
+  return { result: { xResult: 'A', xRefNum: String(pi.id), xAuthAmount: (Number(pi.amount) / 100).toFixed(2), ...account }, state };
+}
+
+/** Where a phone bank gift stands at Stripe now (the hourly job asks). Null when Stripe couldn't say. */
+export async function achStatus(f: Fetch, secret: string, ref: string): Promise<{ state: 'verifying' | 'processing' | 'succeeded' | 'failed'; reason?: string } | null> {
+  if (!PI_ID.test(ref)) return null;
+  const r = await read(f, secret, `payment_intents/${ref}`);
+  if (!r.ok) return null;
+  const pi = r.body;
+  switch (pi.status) {
+    case 'requires_action': return { state: 'verifying' };
+    case 'processing': return { state: 'processing' };
+    case 'succeeded': return { state: 'succeeded' };
+    case 'requires_payment_method':
+    case 'canceled':
+      return { state: 'failed', reason: String(pi.last_payment_error?.message ?? (pi.cancellation_reason ? `Cancelled (${pi.cancellation_reason})` : 'The bank account wasn\'t confirmed')) };
+    default: return null;
+  }
 }

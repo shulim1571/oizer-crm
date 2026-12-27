@@ -1,11 +1,12 @@
 // Charges recurring donations that are due, each organization with its own Sola key and the donor's saved card,
 // bank account or DAF card token. The database calls this every hour, and when the office resumes or retries one,
 // with a token only it knows. Deployed with JWT verification off. Each charge's answer is recorded in one step:
-// the donation, and the schedule moved on or its retry set.
+// the donation, and the schedule moved on or its retry set. It also checks the phone line's bank gifts waiting at
+// Stripe (micro-deposits to confirm, debits to settle) and records what Stripe now says.
 
 import { fundCvvOk, fundCvvProblem } from '../_shared/fundCards.ts';
 import { apiHeaders } from '../_shared/keys.ts';
-import { chargeSaved } from '../_shared/stripePay.ts';
+import { achStatus, chargeSaved } from '../_shared/stripePay.ts';
 const url = Deno.env.get('SUPABASE_URL')!;
 const GATEWAY = 'https://x1.cardknox.com/gatewayjson';
 
@@ -131,6 +132,26 @@ async function charge(c: Due) {
   return g.status as string;
 }
 
+/** The phone line's bank gifts still open at Stripe: each one's state now, recorded when it moved. */
+async function checkStripeAch(tally: Record<string, number>) {
+  const open = await rpc('stripe_ach_due', { p_limit: 50 }) as { org_id: string; id: string; ref_num: string; stripe_ach: string }[];
+  const keys = new Map<string, string | null>();
+  for (const g of open) {
+    try {
+      if (!keys.has(g.org_id)) keys.set(g.org_id, await rpc('org_stripe_key', { p_org: g.org_id }) as string | null);
+      const secret = keys.get(g.org_id);
+      if (!secret) continue;
+      const st = await achStatus(fetch, secret, g.ref_num);
+      if (!st || st.state === g.stripe_ach) continue;
+      const now = await rpc('record_stripe_ach', { p_org: g.org_id, p_id: g.id, p_state: st.state, p_reason: st.reason ?? null }) as string;
+      tally[`bank_${now}`] = (tally[`bank_${now}`] ?? 0) + 1;
+    } catch (e) {
+      console.error('stripe ach check', e instanceof Error ? e.name : 'error');
+      tally.bank_check_failed = (tally.bank_check_failed ?? 0) + 1;
+    }
+  }
+}
+
 Deno.serve(async req => {
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
   const token = req.headers.get('x-cron-token') ?? '';
@@ -145,5 +166,6 @@ Deno.serve(async req => {
       tally[status] = (tally[status] ?? 0) + 1;
     }
   }
+  try { await checkStripeAch(tally); } catch (e) { console.error('stripe ach check', e instanceof Error ? e.name : 'error'); }
   return Response.json(tally);
 });

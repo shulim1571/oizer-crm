@@ -8,16 +8,24 @@
 //   freq       one time, or monthly / weekly / quarterly / yearly, then how many payments
 //   fields     first and last name (spoken), phone, email (spoken, optional), street (spoken, optional), ZIP,
 //              the page's own questions (a dedication and the like), and a message (spoken, optional)
-//   review     everything read back; 1 to enter the card, 2 to start over
-//   pay        <Pay> takes the card on Twilio's PCI account through the organization's Stripe Pay Connector and
-//              returns only a Stripe PaymentMethod id
-//   paid       the organization's Stripe key charges it (and, for a recurring gift, keeps it on a Stripe customer);
-//              Stripe's answer is recorded exactly like a web gift
+//   review     everything read back; 1 to go on to paying, 2 to start over
+//   method     how to pay (only what the campaign's page takes is offered):
+//                1 credit or debit card: <Pay> takes it on Twilio's PCI account through the organization's Stripe Pay
+//                  Connector and returns only a Stripe PaymentMethod id; the organization's Stripe key charges it
+//                2 charity card: keyed in; its program is found from the organization's charity card prefixes
+//                  (falling back to a menu), Visa/Mastercard/Amex/Discover numbers are turned away, and it goes to Sola
+//                3 bank account (one-time gifts): <Pay paymentMethod="ach-debit"> to Stripe, verified by micro-deposits
+//                4 not sure: only the first four digits (six when a prefix needs them); a charity card's prefix goes on
+//                  to the rest of its number, anything else to <Pay> as a credit or debit card
+//   paid       Stripe's or Sola's answer is recorded exactly like a web gift
 //
-// Card numbers, expiry dates and security codes never pass through here: Twilio sends them to Stripe. What's said on
-// the call (names, email) is kept in donor_line_calls, not in URLs, and isn't logged.
+// Payment card numbers, expiry dates and security codes never pass through here: Twilio sends them to Stripe. Only a
+// card's first four to six digits are ever asked for outside <Pay> (option 4), and only charity cards are keyed in in
+// full (held encrypted between steps). What's said on the call (names, email) is kept in donor_line_calls, not in
+// URLs, and isn't logged.
+import { charityCard, probe, type Prefix } from './charityCards.ts';
 import { FUND_NEEDS, fundCardMessage, fundCvvOk, fundCvvProblem } from './fundCards.ts';
-import { phoneGift } from './stripePay.ts';
+import { phoneAch, phoneGift } from './stripePay.ts';
 
 /** Sola, for charity (DAF) cards: the same gateway and request the web payment page uses. */
 export const SOLA_GATEWAY = 'https://x1.cardknox.com/gatewayjson';
@@ -90,6 +98,13 @@ export function payVerb(connector: string) {
     + `maxAttempts="2" timeout="8" validCardTypes="visa mastercard amex discover" description="Donation" language="en-US" action="${act('paid')}"/>`;
 }
 
+/** <Pay> for a bank account (option 3): the routing and account numbers go from Twilio to Stripe through the same
+ *  connector and come back as a PaymentMethod id; nothing is debited by Twilio (chargeAmount 0). */
+export function achPayVerb(connector: string, bankAccountType: string) {
+  return `<Pay paymentConnector="${esc(connector)}" paymentMethod="ach-debit" bankAccountType="${esc(bankAccountType)}" chargeAmount="0" tokenType="payment-method" `
+    + `currency="usd" maxAttempts="2" timeout="8" description="Donation" language="en-US" action="${act('achpaid')}"/>`;
+}
+
 export interface Donor { first_name: string; last_name: string; phone: string; email?: string; street?: string; zip?: string; notes?: string; address?: string; country?: string }
 
 // ---------------------------------------------------------------------------
@@ -120,8 +135,15 @@ export interface State {
   amount?: number; cover?: boolean; recurring?: { frequency: string; count: number | null } | null;
   donor: Donor; custom: Record<string, string>; field?: number; heard?: string; tries?: number;
   gateway?: { id: string; total: number; kind: 'sale' | 'save'; token?: string }; pay_tries?: number;
-  /** What the campaign's page takes besides cards (Settings > Payments): charity cards by name. */
-  payments?: { daf: string[] }; method?: 'card' | 'daf'; program?: string;
+  /** What the campaign's page takes besides cards (Settings > Payments): charity cards by name, bank accounts; and
+   *  the organization's charity card prefixes for those cards. */
+  payments?: { daf: string[]; ach?: boolean; prefixes?: Prefix[] }; method?: 'card' | 'daf' | 'ach'; program?: string;
+  /** A charity card's number is held (encrypted, donor_line_fund_put); lead_len: how many first digits are held. */
+  card_ready?: boolean; lead_len?: number;
+  /** The programs to choose from when only a card's first four digits matched (6599: Pledger or Donors Fund). */
+  pick?: string[];
+  /** The bank account's type, as FundBase and as Twilio <Pay> name it. */
+  ach_type?: 'Checking' | 'Savings'; ach_kind?: string;
 }
 export interface Deps {
   rpc: (name: string, args: Record<string, unknown>) => Promise<any>;
@@ -247,7 +269,26 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       return keys('amount', `${lead}${(p.presets as number[]).slice(0, 9).map((a, i) => `For ${money(Number(a))}, press ${i + 1}.`).join(' ')}`, { digits: 1 });
     return keys('amount', `${lead}Enter the amount in dollars, then press pound. For cents, press star between the dollars and the cents.`);
   };
+  /** What the page takes, and the organization's prefixes for the charity cards it takes. */
+  const paymentsOf = async (p: Record<string, any>): Promise<NonNullable<State['payments']>> => {
+    const daf = Array.isArray(p.payments?.daf) ? (p.payments.daf as string[]).filter(x => FUND_NEEDS[x]) : [];
+    const prefixes = daf.length
+      ? ((await deps.rpc('donor_line_prefixes', { p_org: o.org_id }).catch(() => null) ?? []) as Prefix[]).filter(x => daf.includes(x.program) && /^\d{4,6}$/.test(x.prefix))
+      : [];
+    return { daf, ach: p.payments?.ach === true, prefixes };
+  };
   const freqQuestion = (lead = '') => keys('freq', `${lead}For a one time gift, press 1. Monthly, press 2. Weekly, press 3. Every three months, press 4. Every year, press 5.`, { digits: 1 });
+
+  /** Asks again after a wrong entry; after three, the card parts held so far are dropped and the call ends. */
+  const retry = async (next: string, prompt: string, digitCount?: number): Promise<Reply> => {
+    s.tries = (s.tries ?? 0) + 1;
+    await put(o.org_id);
+    if (s.tries >= 3) {
+      await deps.rpc('donor_line_fund_take', { p_call: call }).catch(() => null);
+      return end(bye('Sorry, we can\'t take that by phone right now. Please call the office. Goodbye.'));
+    }
+    return ok(keys(next, prompt, digitCount ? { digits: digitCount, timeout: 10 } : { timeout: 15 }));
+  };
 
   switch (step) {
     case 'start':
@@ -260,7 +301,7 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       const p = await loadPage(digits);
       if (!p) return ok(askCampaign("That campaign isn't taking donations by phone. "));
       s.campaign = digits; s.campaign_name = String(p.campaign?.name ?? ''); s.page = { page: p.page }; s.teams = (p.teams ?? []).slice(0, 9);
-      s.payments = { daf: Array.isArray(p.payments?.daf) ? (p.payments.daf as string[]).filter(x => FUND_NEEDS[x]) : [] };
+      s.payments = await paymentsOf(p);
       await put(o.org_id);
       if (s.teams!.length) {
         return ok(keys('team', `Campaign ${spell(digits)}, ${s.campaign_name}. To give to the whole campaign, press 0. `
@@ -276,7 +317,7 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
         const p = t ? await loadPage(t.id) : null;
         if (!t || !p) return ok(askCampaign("That isn't one of the teams. "));
         s.campaign = t.id; s.campaign_name = t.name; s.page = { page: p.page };
-        s.payments = { daf: Array.isArray(p.payments?.daf) ? (p.payments.daf as string[]).filter(x => FUND_NEEDS[x]) : [] };
+        s.payments = await paymentsOf(p);
       }
       await put(o.org_id);
       return ok(amountQuestion());
@@ -386,24 +427,141 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       if (digits !== '1') return ok(review(s));
       return chooseMethod(s, o, call, deps, put, end);
 
-    // How to pay: a card through <Pay> to Stripe, or a charity card keyed in and sent to Sola.
+    // How to pay: 1 card (<Pay> to Stripe), 2 charity card (Sola), 3 bank account (<Pay> ACH to Stripe), 4 not sure.
     case 'method':
       if (digits === '1') return pay(s, o, call, deps, put, end);
-      if (digits === '2' && s.payments?.daf.length) return fundMenu(s, o, put);
+      if (digits === '2' && s.payments?.daf.length) return askFundNumber(s, o, put);
+      if (digits === '3' && achOffered(s)) {
+        s.tries = 0; await put(o.org_id);
+        return ok(achTypeQuestion());
+      }
+      if (digits === '4' && unsureOffered(s)) {
+        s.tries = 0; s.program = undefined; s.card_ready = false;
+        await deps.rpc('donor_line_fund_take', { p_call: call }).catch(() => null);
+        await put(o.org_id);
+        return ok(keys('probe', 'Enter only the first four digits of your card.', { digits: 4, timeout: 10 }));
+      }
       return chooseMethod(s, o, call, deps, put, end, "That isn't one of the choices. ");
 
-    case 'fund': {
-      const program = s.payments?.daf[Number(digits) - 1];
-      if (!program) return fundMenu(s, o, put, "That isn't one of the choices. ");
-      s.program = program;
+    // Option 2: the whole charity card number. Its prefix names the program; a payment card's number is turned away
+    // (and not kept). ("fundcard" is the same step under its earlier name.)
+    case 'dafnum':
+    case 'fundcard': {
+      if (!/^\d{8,19}$/.test(digits)) return retry('dafnum', "That isn't a card number. Enter the charity card number, then press pound.");
+      const c = charityCard(digits, s.payments?.prefixes ?? []);
+      if ('network' in c) {
+        s.program = undefined; s.tries = 0;
+        await put(o.org_id);
+        return chooseMethod(s, o, call, deps, put, end, `That's a ${c.network} card number, not a charity card. `);
+      }
+      await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { card: digits } });
+      s.card_ready = true; s.tries = 0;
+      if ('program' in c) s.program = c.program;
+      // Only its first four digits match (6599): Pledger or Donors Fund. Not on the list at all: with one charity card
+      // taken, it's that one; otherwise the caller says which.
+      const shared = 'candidates' in c ? c.candidates.filter(x => s.payments?.daf.includes(x)) : [];
+      if (!('program' in c) && shared.length) { s.program = shared.length === 1 ? shared[0] : undefined; s.pick = shared.length > 1 ? shared : undefined; }
       await put(o.org_id);
-      return ok(keys('fundcard', `Enter the ${program} card number, then press pound.`, { timeout: 15 }));
+      return s.program ? fundNext(s, o, call, deps, put, end) : fundMenu(s, o, put);
     }
 
-    case 'fundcard':
+    case 'fund': {
+      const program = (s.pick ?? s.payments?.daf)?.[Number(digits) - 1];
+      if (!program) return fundMenu(s, o, put, "That isn't one of the choices. ");
+      s.program = program; s.pick = undefined;
+      await put(o.org_id);
+      if (s.card_ready) return fundNext(s, o, call, deps, put, end);
+      return ok(keys('dafnum', `Enter the ${program} card number, then press pound.`, { timeout: 15 }));
+    }
+
     case 'fundexp':
     case 'fundcvv':
       return fundStep(step, s, o, digits, call, deps, put, end);
+
+    // Option 4: the first four digits only. A charity card's prefix: on to the rest of its number. Anything else is
+    // a credit or debit card, entered through <Pay>. Never more than six digits before the card is known.
+    case 'probe': {
+      if (!/^\d{4}$/.test(digits)) return retry('probe', 'Enter only the first four digits of your card.', 4);
+      const r = probe(digits, s.payments?.prefixes ?? []);
+      if ('none' in r) return pay(s, o, call, deps, put, end, "That's a credit or debit card. ");
+      await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { lead: digits } });
+      s.lead_len = 4; s.tries = 0;
+      if ('program' in r) { s.program = r.program; await put(o.org_id); return ok(askRest(s)); }
+      if ('ask' in r) { s.pick = r.ask.slice(0, 8); await put(o.org_id); return ok(pickQuestion(s.pick)); }
+      await put(o.org_id);
+      return ok(keys('probe2', `Now enter the next ${r.more === 1 ? 'digit' : `${r.more} digits`} of your card.`, { digits: r.more, timeout: 10 }));
+    }
+
+    case 'probe2': {
+      const held = await deps.rpc('donor_line_fund_take', { p_call: call }) as { lead?: string } | null;
+      const lead = held?.lead ?? '';
+      if (!/^\d{4,5}$/.test(lead) || !/^\d{1,2}$/.test(digits) || lead.length + digits.length > 6) {
+        s.lead_len = undefined; await put(o.org_id);
+        return ok(keys('probe', "Let's try that again. Enter only the first four digits of your card.", { digits: 4, timeout: 10 }));
+      }
+      const r = probe(lead + digits, s.payments?.prefixes ?? []);
+      // Only the first four digits match (6599): which charity card, or a credit or debit card. The six digits stay held.
+      if ('ask' in r) {
+        await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { lead: lead + digits } });
+        s.pick = r.ask.slice(0, 8); s.lead_len = lead.length + digits.length; s.tries = 0;
+        await put(o.org_id);
+        return ok(pickQuestion(s.pick));
+      }
+      if (!('program' in r)) { s.lead_len = undefined; return pay(s, o, call, deps, put, end, "That's a credit or debit card. "); }
+      await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { lead: lead + digits } });
+      s.program = r.program; s.lead_len = lead.length + digits.length; s.tries = 0;
+      await put(o.org_id);
+      return ok(askRest(s));
+    }
+
+    case 'probepick': {
+      const list = s.pick ?? [];
+      const n = Number(digits);
+      if (Number.isInteger(n) && n === list.length + 1) {
+        // A credit or debit card: the digits held are dropped, and <Pay> takes the card.
+        await deps.rpc('donor_line_fund_take', { p_call: call }).catch(() => null);
+        s.pick = undefined; s.lead_len = undefined;
+        return pay(s, o, call, deps, put, end);
+      }
+      const program = Number.isInteger(n) && n >= 1 ? list[n - 1] : undefined;
+      if (!program) return retry('probepick', pickQuestionText(list, "That isn't one of the choices. "), 1);
+      s.program = program; s.pick = undefined; s.tries = 0;
+      await put(o.org_id);
+      return ok(askRest(s));
+    }
+
+    // The rest of a charity card's number, after the first digits keyed in at option 4.
+    case 'fundrest': {
+      const held = await deps.rpc('donor_line_fund_take', { p_call: call }) as { lead?: string } | null;
+      const lead = held?.lead ?? '';
+      if (!/^\d{4,6}$/.test(lead) || !s.program) return askFundNumber(s, o, put);
+      const number = lead + digits;
+      if (!/^\d{2,15}$/.test(digits) || !/^\d{8,19}$/.test(number)) {
+        await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { lead } });
+        return retry('fundrest', `That didn't work. ${restPrompt(s.program, lead.length)}`);
+      }
+      await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { card: number } });
+      s.card_ready = true; s.lead_len = undefined; s.tries = 0;
+      await put(o.org_id);
+      return fundNext(s, o, call, deps, put, end);
+    }
+
+    // Option 3: a bank account. Its type, the authorization (read out; 1 to agree), then <Pay> takes the account.
+    case 'achtype': {
+      const t = ACH_TYPES[digits];
+      if (!t) return retry('achtype', achTypeQuestionText("That isn't one of the choices. "), 1);
+      s.ach_type = t.type; s.ach_kind = t.kind; s.tries = 0;
+      await put(o.org_id);
+      return ok(await achWording(s, o, deps));
+    }
+
+    case 'achok':
+      if (digits === '1') return achPay(s, o, call, deps, put, end);
+      if (digits === '2') return chooseMethod(s, o, call, deps, put, end);
+      return ok(await achWording(s, o, deps, "That isn't one of the choices. "));
+
+    case 'achpaid':
+      return achPaid(s, o, form, deps, put, end);
 
     case 'paid':
       return paid(s, o, form, deps, put, end);
@@ -430,25 +588,62 @@ const begin = (s: State, o: Org, call: string, deps: Deps, method: 'card' | 'daf
     p_method: method, p_program: program,
   }) as Promise<{ id: string; total: number; kind: 'sale' | 'save'; token?: string }>;
 
-/** How to pay. With no charity cards taken, straight to the card. */
+/** Bank accounts: when the page takes them, for a one-time gift, and with an email (Stripe emails the micro-deposit link). */
+const achOffered = (s: State) => !!s.payments?.ach && !s.recurring && !!s.donor.email;
+/** "Not sure": when the page takes charity cards and the organization has prefixes for them. */
+const unsureOffered = (s: State) => !!s.payments?.daf.length && !!s.payments.prefixes?.length;
+
+/** How to pay: only what the page takes. With nothing but cards, straight to the card. */
 async function chooseMethod(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>, lead = ''): Promise<Reply> {
-  if (!s.payments?.daf.length) return pay(s, o, call, deps, put, end);
-  return ok(keys('method', `${lead}To pay by credit or debit card, press 1. To pay with a charity card, such as ${s.payments.daf.join(' or ')}, press 2.`, { digits: 1 }));
+  const choices = [
+    s.payments?.daf.length ? `To pay with a charity card, such as ${s.payments.daf.join(' or ')}, press 2.` : '',
+    achOffered(s) ? 'To pay from a bank account, press 3.' : '',
+    unsureOffered(s) ? "If you're not sure whether your card is a credit card or a charity card, press 4." : '',
+  ].filter(Boolean);
+  if (!choices.length) return pay(s, o, call, deps, put, end, lead);
+  return ok(keys('method', `${lead}To pay by credit or debit card, press 1. ${choices.join(' ')}`, { digits: 1 }));
 }
 
-/** Which charity card; with only one, no question. */
-async function fundMenu(s: State, o: Org, put: (o: string | null) => Promise<unknown>, lead = ''): Promise<Reply> {
+/** Option 2: the charity card's number first; its prefix says which program it is. */
+async function askFundNumber(s: State, o: Org, put: (o: string | null) => Promise<unknown>): Promise<Reply> {
   const list = s.payments?.daf ?? [];
+  s.program = list.length === 1 ? list[0] : undefined; s.card_ready = false; s.lead_len = undefined; s.tries = 0;
+  await put(o.org_id);
+  return ok(keys('dafnum', `Enter your ${s.program ?? 'charity'} card number, then press pound.`, { timeout: 15 }));
+}
+
+const restPrompt = (program: string, n: number) => `Enter the rest of the ${program} card number, after the first ${n === 4 ? 'four' : n === 5 ? 'five' : 'six'} digits, then press pound.`;
+const askRest = (s: State) => keys('fundrest', `That's a ${s.program} card. ${restPrompt(s.program!, s.lead_len ?? 4)}`, { timeout: 15 });
+
+/** After a charity card's number: its expiry and CVV when the fund asks for them, then the gift. */
+function fundNext(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> | Reply {
+  const program = s.program ?? '';
+  const need = FUND_NEEDS[program];
+  if (!need) return chooseMethod(s, o, call, deps, put, end);
+  if (need.exp) return ok(keys('fundexp', `Enter the ${program} card's expiry date as four digits, two for the month and two for the year, then press pound.`, { timeout: 15 }));
+  if (need.cvv) return ok(keys('fundcvv', `${fundCvvProblem(program).replace('Enter the CVV.', `Enter the ${program} card's CVV.`)} Then press pound.`, { timeout: 15 }));
+  return fundGift(s, o, call, deps, put, end);
+}
+
+/** Option 4, when only the first four digits matched: which of these charity cards, or a credit or debit card. */
+const pickQuestionText = (list: string[], lead = '') =>
+  `${lead}${list.map((p, i) => `For a ${p} card, press ${i + 1}.`).join(' ')} For a credit or debit card, press ${list.length + 1}.`;
+const pickQuestion = (list: string[]) => keys('probepick', pickQuestionText(list), { digits: 1, timeout: 10 });
+
+/** Which charity card, when its prefix didn't say (just the ones sharing its first four digits, when that's known);
+ *  with only one, no question. */
+async function fundMenu(s: State, o: Org, put: (o: string | null) => Promise<unknown>, lead = ''): Promise<Reply> {
+  const list = s.pick ?? s.payments?.daf ?? [];
   if (list.length === 1) {
     s.program = list[0];
     await put(o.org_id);
-    return ok(keys('fundcard', `${lead}Enter the ${list[0]} card number, then press pound.`, { timeout: 15 }));
+    return ok(keys('dafnum', `${lead}Enter the ${list[0]} card number, then press pound.`, { timeout: 15 }));
   }
-  return ok(keys('fund', `${lead}${list.slice(0, 9).map((p, i) => `For ${p}, press ${i + 1}.`).join(' ')}`, { digits: 1 }));
+  return ok(keys('fund', `${lead}Which charity card is it? ${list.slice(0, 9).map((p, i) => `For ${p}, press ${i + 1}.`).join(' ')}`, { digits: 1 }));
 }
 
 /**
- * A charity card's number, then its expiry and CVV when the fund asks for them (fundCards.ts). The parts are kept
+ * A charity card's expiry and CVV, when the fund asks for them (fundCards.ts), after its number. The parts are kept
  * encrypted between steps (donor_line_fund_put), never in the call's answers, and taken once to send the gift.
  */
 async function fundStep(step: string, s: State, o: Org, digits: string, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
@@ -461,14 +656,7 @@ async function fundStep(step: string, s: State, o: Org, digits: string, call: st
     if (s.tries >= 3) { await deps.rpc('donor_line_fund_take', { p_call: call }).catch(() => null); return end(bye('Sorry, we can\'t take that card by phone right now. Please call the office. Goodbye.')); }
     return ok(keys(next, prompt, { timeout: 15 }));
   };
-  const askExp = () => ok(keys('fundexp', `Enter the ${program} card's expiry date as four digits, two for the month and two for the year, then press pound.`, { timeout: 15 }));
   const askCvv = () => ok(keys('fundcvv', `${fundCvvProblem(program).replace('Enter the CVV.', `Enter the ${program} card's CVV.`)} Then press pound.`, { timeout: 15 }));
-  if (step === 'fundcard') {
-    if (!/^\d{8,19}$/.test(digits)) return again('fundcard', `That isn't a ${program} card number. Enter the card number, then press pound.`);
-    await deps.rpc('donor_line_fund_put', { p_call: call, p_part: { card: digits } });
-    s.tries = 0; await put(o.org_id);
-    return need.exp ? askExp() : need.cvv ? askCvv() : fundGift(s, o, call, deps, put, end);
-  }
   if (step === 'fundexp') {
     const m = /^(0[1-9]|1[0-2])(\d{2})$/.exec(digits);
     if (!m) return again('fundexp', 'That isn\'t an expiry date. Enter it as four digits, for example 0 3 2 8 for March 2028, then press pound.');
@@ -486,7 +674,8 @@ async function fundStep(step: string, s: State, o: Org, digits: string, call: st
 async function fundGift(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
   const program = s.program ?? '';
   const card = await deps.rpc('donor_line_fund_take', { p_call: call }) as { card?: string; exp?: string; cvv?: string } | null;
-  if (!card?.card) return fundMenu(s, o, put, 'Let\'s try that card again. ');
+  s.card_ready = false;
+  if (!card?.card) return askFundNumber(s, o, put);
   let g: { id: string; total: number; kind: 'sale' | 'save'; token?: string };
   try {
     g = await begin(s, o, call, deps, 'daf', program);
@@ -551,7 +740,7 @@ async function thanked(s: State, o: Org, put: (o: string | null) => Promise<unkn
 }
 
 /** The gift is opened with the campaign page's rules, then <Pay> takes the card. */
-async function pay(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
+async function pay(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>, before = ''): Promise<Reply> {
   let g: { id: string; total: number; kind: 'sale' | 'save'; token?: string };
   try {
     g = await begin(s, o, call, deps, 'card');
@@ -566,7 +755,7 @@ async function pay(s: State, o: Org, call: string, deps: Deps, put: (o: string |
   const lead = g.kind === 'save'
     ? 'Your card will be saved now, and charged on the start date.'
     : `Your card will be charged ${money(Number(g.total))}.`;
-  return { status: 200, body: twimlDoc(say(`${lead} Please enter your card when asked.`) + payVerb(o.pay_connector!)) };
+  return { status: 200, body: twimlDoc(say(`${before}${lead} Please enter your card when asked.`) + payVerb(o.pay_connector!)) };
 }
 
 /** After <Pay>: the organization's Stripe key finishes the gift with the PaymentMethod id; Stripe's answer is recorded. */
@@ -624,6 +813,97 @@ async function paid(s: State, o: Org, form: URLSearchParams, deps: Deps, put: (o
     : `Your gift of ${money(Number(r.amount))} went through on your card ending in ${spell(last4)}.`;
   // A receipt, as the web page's "Send me a receipt" asks for one: by email when given, else by text.
   return thanked(s, o, put, end, what, String(r.ref_num ?? ''));
+}
+
+// ---------------------------------------------------------------------------
+// Option 3: a bank account (ACH), one-time gifts, through Stripe
+// ---------------------------------------------------------------------------
+const ACH_TYPES: Record<string, { type: 'Checking' | 'Savings'; kind: string }> = {
+  '1': { type: 'Checking', kind: 'consumer-checking' }, '2': { type: 'Savings', kind: 'consumer-savings' }, '3': { type: 'Checking', kind: 'commercial-checking' },
+};
+const achTypeQuestionText = (lead = '') => `${lead}For a personal checking account, press 1. For a personal savings account, press 2. For a business checking account, press 3.`;
+const achTypeQuestion = () => keys('achtype', achTypeQuestionText(), { digits: 1, timeout: 10 });
+
+/** The organization's ACH authorization (the web page's wording), read out; 1 to agree. */
+async function achWording(s: State, o: Org, deps: Deps, lead = ''): Promise<string> {
+  const w = String(await deps.rpc('donor_line_ach_wording', { p_org: o.org_id }).catch(() => '') ?? '');
+  const amount = `${money(s.amount ?? 0)}${s.cover ? ' plus the processing fee' : ''}`;
+  const text = w.replace(/the amount shown above/g, `the amount of ${amount}`).replace(/shown above/g, 'you heard');
+  return keys('achok', `${lead}Before you enter your bank account, here is the authorization. ${text} `
+    + 'To agree and enter your bank account, press 1. To choose another way to pay, press 2.', { digits: 1, timeout: 10 });
+}
+
+/** The gift is opened with the page's rules, the agreement kept, then <Pay> takes the bank account. */
+async function achPay(s: State, o: Org, call: string, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
+  if (!s.ach_type || !s.ach_kind) return ok(achTypeQuestion());
+  let g: { id: string; total: number; kind: 'sale' | 'save'; token?: string };
+  try {
+    g = await deps.rpc('donor_line_begin_ach', {
+      p_org: o.org_id, p_call: call, p_campaign: s.campaign, p_amount: s.amount, p_cover_fee: !!s.cover,
+      p_donor: donorFor(s), p_custom: s.custom, p_account_type: s.ach_type,
+    });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : '';
+    return end(bye(`Sorry, we can't take this gift: ${msg || 'please call the office'}. Goodbye.`));
+  }
+  s.gateway = { id: g.id, total: Number(g.total), kind: g.kind, token: g.token };
+  s.pay_tries = (s.pay_tries ?? 0) + 1; s.method = 'ach';
+  await put(o.org_id);
+  return ok(say(`${money(Number(g.total))} will be taken from the account once you confirm it. Please enter your bank account when asked.`) + achPayVerb(o.pay_connector!, s.ach_kind));
+}
+
+/** After <Pay>: Stripe sends the micro-deposits and emails the donor; the gift waits, pending, until it's confirmed. */
+async function achPaid(s: State, o: Org, form: URLSearchParams, deps: Deps, put: (o: string | null) => Promise<unknown>, end: (r: Reply) => Promise<Reply>): Promise<Reply> {
+  const g = s.gateway;
+  if (!g || s.method !== 'ach') return end(bye('Thank you for calling. Goodbye.'));
+  const result = form.get('Result') ?? '';
+  const token = form.get('PaymentToken') ?? '';
+  const retry = (lead: string) => (s.pay_tries ?? 0) < MAX_PAY_TRIES
+    ? ok(say(lead) + keys('again', 'To try again or pay another way, press 1. To end the call, press 2.', { digits: 1 }))
+    : null;
+  if (result !== 'success' || !token) {
+    await deps.rpc('donor_line_abandon', { p_org: o.org_id, p_id: g.id, p_reason: `Bank account not entered (${result || 'no result'})` }).catch(() => null);
+    s.gateway = undefined;
+    await put(o.org_id);
+    if (result === 'caller-hung-up') return end(ok('<Hangup/>'));
+    return retry("We couldn't take that bank account.") ?? end(bye('We couldn\'t take the bank account. Please call the office. Goodbye.'));
+  }
+  let c: { invoice: string; amount: number; campaign_label: string | null };
+  try {
+    [c] = await deps.rpc('donor_line_claim', { p_org: o.org_id, p_id: g.id });
+  } catch {
+    return end(bye('This gift was already sent. The office will confirm it. Goodbye.'));
+  }
+  const unknown = () => end(bye("We didn't hear back from the bank payment processor. Please don't give again yet: the office will confirm whether your gift went through. Goodbye."));
+  let r: Awaited<ReturnType<typeof phoneAch>>;
+  try {
+    const secret = await deps.rpc('org_stripe_key', { p_org: o.org_id }) as string | null;
+    if (!secret) return unknown();
+    r = await phoneAch(deps.fetch, secret, token, { amount: Number(c.amount), invoice: c.invoice, description: c.campaign_label ? `Donation: ${c.campaign_label}` : 'Donation' },
+                       { name: `${s.donor.first_name} ${s.donor.last_name}`.trim(), email: s.donor.email ?? '', phone: s.donor.phone || null });
+  } catch {
+    return unknown();
+  }
+  let rec: Record<string, any>;
+  try {
+    rec = r.state
+      ? await deps.rpc('donor_line_ach_started', { p_org: o.org_id, p_id: g.id, p_result: r.result, p_state: r.state })
+      : await deps.rpc('record_gateway_result', { p_org: o.org_id, p_id: g.id, p_result: r.result });
+  } catch {
+    return end(bye(r.state ? `Thank you. Your gift is recorded. Your confirmation number is ${spell(r.result.xRefNum ?? '')}. Goodbye.` : 'Please call the office to confirm your gift. Goodbye.'));
+  }
+  if (!r.state || rec.status !== 'approved') {
+    s.gateway = undefined;
+    await put(o.org_id);
+    return retry("That bank account couldn't be used.") ?? end(bye('That bank account couldn\'t be used. Please call the office. Goodbye.'));
+  }
+  const last4 = String(rec.masked_card ?? r.result.xMaskedAccountNumber ?? '').slice(-4);
+  const account = last4 ? `your bank account ending in ${spell(last4)}` : 'your bank account';
+  const what = r.state === 'verifying'
+    ? `Your gift of ${money(Number(rec.amount))} from ${account} is recorded. In one to two business days, two small deposits will arrive in the account, `
+      + `and Stripe will email you a link to confirm them. Your gift is taken from the account once you confirm.`
+    : `Your gift of ${money(Number(rec.amount))} from ${account} is on its way. It takes one to three business days.`;
+  return end(bye(`Thank you. ${what} Your confirmation number is ${spell(String(rec.ref_num ?? ''))}. Goodbye.`));
 }
 
 /** The receipt request, the same one the web page sends. */

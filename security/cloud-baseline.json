@@ -3,8 +3,8 @@
   "supabase": {
     "advisor_fail_levels": ["ERROR"],
     "advisor_max_counts": {
-      "authenticated_security_definer_function_executable": 290,
-      "rls_enabled_no_policy": 42,
+      "authenticated_security_definer_function_executable": 293,
+      "rls_enabled_no_policy": 43,
       "function_search_path_mutable": 29,
       "anon_security_definer_function_executable": 10,
       "extension_in_public": 1

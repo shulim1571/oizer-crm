@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { chargeSaved, form, phoneGift, reverse } from './stripePay.ts';
+import { achStatus, chargeSaved, form, phoneAch, phoneGift, reverse } from './stripePay.ts';
 
 // Stripe for the donor phone line (Shulim, 2026-12-16). Sample data only: made-up keys and ids.
 const KEY = 'sk_test_SAMPLEsample0000';
@@ -162,5 +162,55 @@ describe('payments function routing (source check)', () => {
   });
   it('a card kept by the phone line is charged at Stripe, never sent to Sola', () => {
     expect(src).toMatch(/card_token\.startsWith\('stripe:'\)[\s\S]*chargeSaved\([\s\S]*if \(!c\?\.api_key\)/);
+  });
+});
+
+// Bank accounts by phone (Shulim, 2026-12-27). Sample data only.
+describe('Stripe bank accounts (ACH) by phone', () => {
+  const BANK = { id: 'pm_SampleBank1', us_bank_account: { last4: '6789', bank_name: 'STRIPE TEST BANK' } };
+  const DONOR = { name: 'Sample Donor', email: 'sample@example.org', phone: '7185550123' };
+  const GIFT = { amount: 50, invoice: 'INV-A1', description: 'Donation' };
+
+  it('encodes nested fields at any depth', () => {
+    expect(Object.fromEntries(form({ a: { b: { c: 'x' } }, t: ['us_bank_account'], m: { k: 'v', e: '' } })))
+      .toEqual({ 'a[b][c]': 'x', 't[]': 'us_bank_account', 'm[k]': 'v' });
+  });
+
+  it('starts micro-deposit verification: customer, the donor\'s email on the account, an offline mandate; nothing taken yet', async () => {
+    const s = stripe2({ 'POST customers': { status: 200, body: { id: 'cus_A' } }, 'POST payment_methods/pm_SampleBank1': { status: 200, body: BANK },
+      'POST payment_intents': { status: 200, body: { id: 'pi_A', status: 'requires_action', amount: 5000, next_action: { type: 'verify_with_microdeposits' }, payment_method: BANK } } });
+    const r = await phoneAch(s.f, KEY, 'pm_SampleBank1', GIFT, DONOR);
+    expect(r).toEqual({ state: 'verifying', result: { xResult: 'A', xRefNum: 'pi_A', xAuthAmount: '50.00', xMaskedAccountNumber: 'xxxxx6789', xCardType: 'STRIPE TEST BANK' } });
+    expect(s.sent.map(x => [x.path, x.key])).toEqual([['customers', 'INV-A1-customer'], ['payment_methods/pm_SampleBank1', 'INV-A1-billing'], ['payment_intents', 'INV-A1-charge']]);
+    expect(s.sent[2].body).toMatchObject({ customer: 'cus_A', 'payment_method_types[]': 'us_bank_account', 'payment_method_options[us_bank_account][verification_method]': 'microdeposits',
+      'mandate_data[customer_acceptance][type]': 'offline', confirm: 'true', amount: '5000' });
+    expect(s.sent[2].body.setup_future_usage).toBeUndefined();   // one-time gifts only
+  });
+
+  it('an account already verified is processing; anything else is a decline or Stripe\'s refusal', async () => {
+    let s = stripe2({ 'POST customers': { status: 200, body: { id: 'cus_A' } }, 'POST payment_methods/pm_SampleBank1': { status: 200, body: BANK },
+      'POST payment_intents': { status: 200, body: { id: 'pi_B', status: 'processing', amount: 5000, payment_method: BANK } } });
+    expect((await phoneAch(s.f, KEY, 'pm_SampleBank1', GIFT, DONOR)).state).toBe('processing');
+    s = stripe2({ 'POST customers': { status: 200, body: { id: 'cus_A' } }, 'POST payment_methods/pm_SampleBank1': { status: 200, body: BANK },
+      'POST payment_intents': { status: 200, body: { id: 'pi_C', status: 'requires_payment_method', last_payment_error: { message: 'The bank account could not be verified.' } } } });
+    expect(await phoneAch(s.f, KEY, 'pm_SampleBank1', GIFT, DONOR)).toEqual({ result: { xResult: 'D', xRefNum: 'pi_C', xError: 'The bank account could not be verified.' } });
+    s = stripe2({ 'POST customers': { status: 200, body: { id: 'cus_A' } }, 'POST payment_methods/pm_SampleBank1': { status: 200, body: BANK },
+      'POST payment_intents': { status: 400, body: { error: { type: 'invalid_request_error', message: 'Bad routing number' } } } });
+    expect((await phoneAch(s.f, KEY, 'pm_SampleBank1', GIFT, DONOR)).result).toMatchObject({ xResult: 'E', xError: 'Bad routing number' });
+    s = stripe2({});
+    expect((await phoneAch(s.f, KEY, 'btok_Sample', GIFT, DONOR)).result.xResult).toBe('E');
+    expect(s.sent).toHaveLength(0);
+  });
+
+  it('reads where a phone bank gift stands', async () => {
+    const at = async (body: any, status = 200) => achStatus(stripe2({ 'GET payment_intents/pi_A': { status, body } }).f, KEY, 'pi_A');
+    expect(await at({ status: 'requires_action' })).toEqual({ state: 'verifying' });
+    expect(await at({ status: 'processing' })).toEqual({ state: 'processing' });
+    expect(await at({ status: 'succeeded' })).toEqual({ state: 'succeeded' });
+    expect(await at({ status: 'requires_payment_method', last_payment_error: { message: 'Microdeposit verification timed out.' } }))
+      .toEqual({ state: 'failed', reason: 'Microdeposit verification timed out.' });
+    expect(await at({ status: 'canceled', cancellation_reason: 'abandoned' })).toEqual({ state: 'failed', reason: 'Cancelled (abandoned)' });
+    expect(await at({ error: { message: 'No such payment_intent' } }, 404)).toBeNull();
+    expect(await achStatus(stripe2({}).f, KEY, 'not-a-pi')).toBeNull();
   });
 });
