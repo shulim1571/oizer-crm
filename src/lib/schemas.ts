@@ -194,7 +194,7 @@ export const voucherFields: Field[] = [
   { name: 'name', label: 'Donor name, if not linked' },
   { name: 'face_value', label: 'Face value', type: 'number', required: true },
   // One fee field (Moshe Henig, 2026-11-11): an amount, or empty for the issuer's rate.
-  { name: 'fee_flat', label: 'Fee ($)', type: 'number', help: "Taken when the funds arrive. Leave empty to use the issuer's rate from Methods & Fees. It can't change after funds arrive." },
+  { name: 'fee_flat', label: 'Fee ($)', type: 'number', help: "The issuer's fee on this voucher, once: a $150 voucher with a $2 fee is expected to fund $148. Leave empty to use the issuer's rate from Methods & Fees. It can't change after funds arrive." },
   { name: 'submission', label: 'Submission', type: 'select', options: [['online', 'Submitted online'], ['mailed', 'Mailed in']].map(([value, label]) => ({ value, label })), required: true },
   { name: 'account_number', label: 'Account #', help: 'Only for a damaged voucher that is mailed in' },
   { name: 'date_received', label: 'Date received', type: 'date', required: true },

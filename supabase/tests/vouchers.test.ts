@@ -38,48 +38,89 @@ describe('vouchers', () => {
     expect(await logVoucher(db)).toMatch(/^VCH-\d{4}-00002$/);
     const after = await summary(db, '1003');
     expect(after.balance).toBe(before.balance);
-    expect(after.awaiting_funds).toBe('2000.00');
-    expect(await voucher(db, id)).toMatchObject({ status: 'pending', remaining: '1000.00', total_funded: '0' });
+    // $1000 at 5% brings in $950 each: awaiting is the expected funding, not the face value.
+    expect(after.awaiting_funds).toBe('1900.00');
+    expect(await voucher(db, id)).toMatchObject({ status: 'pending', remaining: '950.00', total_funded: '0', voucher_fee: '50.00', expected_funding: '950.00', total_received: '0' });
   });
 
-  it("match the spec's example: $1000 at 5%, funded 400, 350, 250", async () => {
+  // Shulim, 2026-12-27: what arrives is cash after the issuer's fee; the fee is never taken off it again.
+  it('a $150 voucher with a $2 fee expects $148; $148 received is Raised $150, Fees $2, balance +$148', async () => {
+    const id = await logVoucher(db, { face_value: 150, fee_type: 'flat', fee_percent: 0, fee_flat: 2 });
+    const before = await summary(db, '1003');
+    expect(await voucher(db, id)).toMatchObject({ face_value: '150.00', voucher_fee: '2.00', expected_funding: '148.00', remaining: '148.00', status: 'pending' });
+    expect(Number(before.awaiting_funds)).toBe(148);
+    const r = await fund(db, id, 148);
+    expect(r).toMatchObject({ ok: true, fee: 2, net: 148, gross: 150, remaining: 0 });
+    const [d] = await rows<Record<string, any>>(db, ADMIN, `select amount, fee, net_donation from public.donations where id = $1`, [r.donation_id]);
+    expect(d).toEqual({ amount: '150.00', fee: '2.00', net_donation: '148.00' });
+    expect(await voucher(db, id)).toMatchObject({ status: 'funded', total_received: '148.00', total_funded: '150.00', total_fees: '2.00', total_net: '148.00', remaining: '0.00', percent_funded: '100.0' });
+    const after = await summary(db, '1003');
+    expect(Number(after.raised) - Number(before.raised)).toBe(150);
+    expect(Number(after.fees) - Number(before.fees)).toBe(2);
+    expect(Number(after.balance) - Number(before.balance)).toBe(148);
+    expect(Number(after.awaiting_funds)).toBe(0);
+    // Nothing more than the $148 expected.
+    expect(await fund(db, id, 1)).toMatchObject({ ok: false, remaining: 0 });
+  });
+
+  it('charge a flat fee once: the first funding carries it, later partial fundings carry none', async () => {
+    const id = await logVoucher(db, { face_value: 150, fee_type: 'flat', fee_percent: 0, fee_flat: 2 });
+    await fund(db, id, 100);
+    expect(await voucher(db, id)).toMatchObject({ status: 'partial', total_received: '100.00', total_funded: '102.00', total_fees: '2.00', remaining: '48.00' });
+    const r = await fund(db, id, 48);
+    expect(r).toMatchObject({ ok: true, fee: 0, gross: 48 });
+    expect(await voucher(db, id)).toMatchObject({ status: 'funded', total_received: '148.00', total_funded: '150.00', total_fees: '2.00', remaining: '0.00' });
+  });
+
+  it("keep a percent fee proportional: $1000 at 5% expects $950, received 380, 332.50, 237.50", async () => {
     const id = await logVoucher(db);
     const before = Number((await summary(db, '1003')).balance);
-    await fund(db, id, 400);
-    expect(await voucher(db, id)).toMatchObject({ status: 'partial', total_funded: '400.00', total_fees: '20.00', total_net: '380.00', remaining: '600.00', percent_funded: '40.0' });
-    await fund(db, id, 350);
-    expect(await voucher(db, id)).toMatchObject({ total_funded: '750.00', total_fees: '37.50', total_net: '712.50', remaining: '250.00' });
-    await fund(db, id, 250);
-    expect(await voucher(db, id)).toMatchObject({ status: 'funded', total_funded: '1000.00', total_fees: '50.00', total_net: '950.00', remaining: '0.00', percent_funded: '100.0' });
+    await fund(db, id, 380);
+    expect(await voucher(db, id)).toMatchObject({ status: 'partial', total_received: '380.00', total_funded: '400.00', total_fees: '20.00', total_net: '380.00', remaining: '570.00', percent_funded: '40.0' });
+    await fund(db, id, 332.5);
+    expect(await voucher(db, id)).toMatchObject({ total_received: '712.50', total_funded: '750.00', total_fees: '37.50', remaining: '237.50' });
+    await fund(db, id, 237.5);   // completes it: the rest of the fee, so the gross is the face value
+    expect(await voucher(db, id)).toMatchObject({ status: 'funded', total_received: '950.00', total_funded: '1000.00', total_fees: '50.00', total_net: '950.00', remaining: '0.00', percent_funded: '100.0' });
     const after = await summary(db, '1003');
     expect(Number(after.balance)).toBe(before + 950);
     expect(Number(after.awaiting_funds)).toBe(0);
+  });
+
+  it('a percent fee that doesn\'t divide evenly still adds up to the face value', async () => {
+    const id = await logVoucher(db, { face_value: 100, fee_percent: 3.3 });   // fee 3.30, expected 96.70
+    for (const cash of [33.33, 33.33]) await fund(db, id, cash);
+    await fund(db, id, 30.04);
+    expect(await voucher(db, id)).toMatchObject({ status: 'funded', total_received: '96.70', total_funded: '100.00', total_fees: '3.30' });
   });
 
   it('take the fee from the issuer when none is entered', async () => {
     await as(db, ADMIN, tx => tx.query(`update public.payment_methods set fee_type = 'flat', fee_flat = 7 where name = 'Voucher — Matbia'`));
     const id = await insert(db, ADMIN, 'vouchers', { campaign_id: '1003', issuer: 'Voucher — Matbia', face_value: 100 });
     expect(await voucher(db, id)).toMatchObject({ fee_type: 'flat', fee_flat: '7.00' });
+    expect((await voucher(db, id)).expected_funding).toBe('93.00');
     await fund(db, id, 40);
-    expect((await voucher(db, id)).total_net).toBe('33.00');
+    expect(await voucher(db, id)).toMatchObject({ total_net: '40.00', total_received: '40.00', total_fees: '7.00', total_funded: '47.00' });
   });
 
-  it('allow a fee larger than the funding, and an adjusted fee', async () => {
+  it('never take the fee from the cash, and take a fee the issuer reported for one entry', async () => {
     const id = await logVoucher(db, { fee_type: 'flat', fee_percent: 0, fee_flat: 7 });
     await fund(db, id, 5);
-    expect((await voucher(db, id)).total_net).toBe('-2.00');
+    expect(await voucher(db, id)).toMatchObject({ total_net: '5.00', total_fees: '7.00', total_funded: '12.00' });
     await fund(db, id, 5, 'null, null, 1');
     expect((await voucher(db, id)).total_fees).toBe('8.00');
+    await fund(db, id, 5);   // the flat fee was charged already
+    expect(await voucher(db, id)).toMatchObject({ total_fees: '8.00', total_received: '15.00' });
+    await expect(fund(db, id, 5, 'null, null, -1')).rejects.toThrow(/below zero/);
   });
 
-  it('refuse going over the face value, and flag it for review', async () => {
-    const id = await logVoucher(db);
+  it('refuse cash above the expected funding, and flag it for review', async () => {
+    const id = await logVoucher(db);   // $1000 at 5%: $950 expected
     await fund(db, id, 900);
-    const r = await fund(db, id, 200);
+    const r = await fund(db, id, 100);
     expect(r).toMatchObject({ ok: false });
-    expect(Number(r.remaining)).toBe(100);
-    expect(await voucher(db, id)).toMatchObject({ status: 'overage_review', total_funded: '900.00' });
-    await fund(db, id, 100);
+    expect(Number(r.remaining)).toBe(50);
+    expect(await voucher(db, id)).toMatchObject({ status: 'overage_review', total_received: '900.00' });
+    await fund(db, id, 50);
     expect((await voucher(db, id)).status).toBe('funded');
   });
 
@@ -92,10 +133,10 @@ describe('vouchers', () => {
     const raised = (await summary(db, '1003')).raised;
     const r = await fund(db, a, 100);
     const [d] = await rows<Record<string, any>>(db, ADMIN, `select campaign_id, notes, net_donation from public.donations where id = $1`, [r.donation_id]);
-    expect(d).toMatchObject({ campaign_id: null, net_donation: '95.00' });
+    expect(d).toMatchObject({ campaign_id: null, net_donation: '100.00' });
     expect(d.notes).toMatch(/closed/);
     expect((await summary(db, '1003')).raised).toBe(raised);
-    expect((await voucher(db, a)).total_funded).toBe('200.00');
+    expect((await voucher(db, a)).total_received).toBe('200.00');
   });
 
   it("can't be logged on a closed campaign", async () => {
@@ -115,9 +156,9 @@ describe('vouchers', () => {
 
   it('reopen the funded part when a funding entry is refunded', async () => {
     const id = await logVoucher(db);
-    const r = await fund(db, id, 1000);
+    const r = await fund(db, id, 950);
     await as(db, ADMIN, tx => tx.query(`select public.refund_donation($1)`, [r.donation_id]));
-    expect(await voucher(db, id)).toMatchObject({ status: 'pending', remaining: '1000.00' });
+    expect(await voucher(db, id)).toMatchObject({ status: 'pending', remaining: '950.00' });
   });
 
   it('come off the awaiting total when cancelled, keeping what arrived', async () => {
@@ -125,7 +166,7 @@ describe('vouchers', () => {
     await fund(db, id, 100);
     await expect(as(db, ADMIN, tx => tx.query(`select public.cancel_voucher($1, ' ')`, [id]))).rejects.toThrow(/reason/);
     await as(db, ADMIN, tx => tx.query(`select public.cancel_voucher($1, 'Issuer refused')`, [id]));
-    expect(await voucher(db, id)).toMatchObject({ status: 'cancelled', total_funded: '100.00', remaining: '0' });
+    expect(await voucher(db, id)).toMatchObject({ status: 'cancelled', total_received: '100.00', remaining: '0' });
     expect((await summary(db, '1003')).awaiting_funds).toBe('0');
     await expect(fund(db, id, 10)).rejects.toThrow(/cancelled/);
   });
@@ -240,7 +281,7 @@ describe('pledges', () => {
   it('match voucher funding too', async () => {
     const id = await addPledge(db, { amount: 100 });
     const v = await insert(db, ADMIN, 'vouchers', { campaign_id: '1003', donor_id: 'd1', issuer: 'Voucher — OJC Fund', face_value: 100, fee_type: 'percent', fee_percent: 5 });
-    await fund(db, v, 100);
+    await fund(db, v, 95);   // $95 cash is the $100 gift, less the issuer's $5
     expect((await pledge(db, id)).status).toBe('fulfilled');
   });
 

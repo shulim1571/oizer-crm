@@ -11,30 +11,17 @@ import { voucherFields } from '../lib/schemas';
 import { fetchAll, supabase, type Row } from '../lib/supabase';
 import { useQuery } from '../lib/useQuery';
 import { Overlay } from './Pledges';
-import { feeUp } from '../lib/feeMath';
+import { expectedFunding, feeText, fundingFee, voucherFeeTotal } from '../lib/voucherFunding';
 
 export const VOUCHER_STATUS: Record<string, string> = {
   pending: 'Pending funding', partial: 'Partially funded', funded: 'Fully funded', cancelled: 'Cancelled', overage_review: 'Overage review',
 };
 const issuerName = (issuer: string) => issuer?.replace(/^Voucher\s*—\s*/, '');
-const feeText = (r: Row) => {
-  switch (r.fee_type) {
-    case 'flat': return `$${Number(r.fee_flat).toFixed(2)} each funding`;
-    case 'percent': return `${Number(r.fee_percent)}%`;
-    case 'percent_flat': return `${Number(r.fee_percent)}% + $${Number(r.fee_flat).toFixed(2)}`;
-    default: return 'None';
-  }
-};
-const feeOn = (r: Row, amount: number) => {
-  const pctPart = amount * Number(r.fee_percent) / 100;
-  switch (r.fee_type) {
-    case 'flat': return Number(r.fee_flat);
-    // Rounded up to the cent, so the net rounds down, like the database (Moshe Henig, 2026-11-15).
-    case 'percent': return feeUp(pctPart);
-    case 'percent_flat': return feeUp(pctPart + Number(r.fee_flat));
-    default: return 0;
-  }
-};
+// Voucher fees and funding (Shulim, 2026-12-27): a $150 voucher with a $2 fee expects $148. Amount received is the
+// cash that arrived; the fee goes on top of it for the gift's gross, never off it (lib/voucherFunding, the database's
+// rules).
+const voucherFee = (r: Row) => (r.voucher_fee != null ? Number(r.voucher_fee) : voucherFeeTotal(r as never));
+const expected = (r: Row) => (r.expected_funding != null ? Number(r.expected_funding) : expectedFunding(r as never));
 
 export const voucherColumns = (hideCampaign = false): Column[] => [
   { key: 'id', label: 'Ref', width: 150 },
@@ -44,9 +31,10 @@ export const voucherColumns = (hideCampaign = false): Column[] => [
   { key: 'donor_name', label: 'Donor', width: 170 },
   ...(hideCampaign ? [] : [{ key: 'campaign', label: 'Campaign', campaignLink: (r: Row) => r.campaign_id, value: (r: Row) => `${r.campaign_internal || r.campaign_external || ''} - ${r.campaign_id}`, width: 200 }]),
   { key: 'face_value', label: 'Face value', render: (r: Row) => money(r.face_value), align: 'right' as const },
-  { key: 'total_funded', label: 'Funded', render: (r: Row) => money(r.total_funded), align: 'right' as const },
-  { key: 'total_fees', label: 'Fees', optional: true, render: (r: Row) => money(r.total_fees), align: 'right' as const },
-  { key: 'total_net', label: 'Net credited', optional: true, render: (r: Row) => money(r.total_net), align: 'right' as const },
+  { key: 'voucher_fee', label: 'Fee', render: (r: Row) => money(voucherFee(r)), align: 'right' as const },
+  { key: 'expected_funding', label: 'Expected funding', render: (r: Row) => money(expected(r)), align: 'right' as const },
+  { key: 'total_received', label: 'Received', render: (r: Row) => money(r.total_received), align: 'right' as const },
+  { key: 'total_funded', label: 'Raised (gross)', optional: true, render: (r: Row) => money(r.total_funded), align: 'right' as const },
   { key: 'remaining', label: 'Remaining', render: (r: Row) => money(r.remaining), align: 'right' as const },
   {
     key: 'status', label: 'Status', value: (r: Row) => VOUCHER_STATUS[r.status],
@@ -100,6 +88,8 @@ export function VoucherSavedNotice({ voucher: v, shownRef, onClose }: { voucher:
           <dt>Issuer</dt><dd>{issuerName(v.issuer)}</dd>
           {v.issuer_number && <><dt>Issuer voucher / batch #</dt><dd>{v.issuer_number}</dd></>}
           <dt>Face value</dt><dd>{money(v.face_value)}</dd>
+          <dt>Fee</dt><dd>{money(voucherFee(v))} ({feeText(v as never)})</dd>
+          <dt>Expected funding</dt><dd>{money(expected(v))}</dd>
         </dl>
         <div className="form-actions"><div className="spacer" /><button type="button" className="btn primary" autoFocus onClick={onClose}>Done</button></div>
       </div>
@@ -189,15 +179,16 @@ export function VoucherDialog({ id, onClose, onChanged }: { id: string; onClose:
         <dt>Donor</dt><dd>{v.donor_id ? <Link to={`/donors/${encodeURIComponent(v.donor_id)}`}>{v.donor_name}</Link> : v.donor_name || '—'}</dd>
         <dt>Campaign</dt><dd><Link to={`/campaigns/${encodeURIComponent(v.campaign_id)}`}>{v.campaign_internal || v.campaign_external} - {v.campaign_id}</Link></dd>
         <dt>Face value</dt><dd>{money(v.face_value)}</dd>
-        <dt>Fee</dt><dd>{feeText(v)}</dd>
+        <dt>Fee</dt><dd>{money(voucherFee(v))} ({feeText(v as never)})</dd>
+        <dt>Expected funding</dt><dd>{money(expected(v))}</dd>
         <dt>Received</dt><dd>{v.date_received}{v.expected_date && ` · funding expected ${v.expected_date}`}</dd>
         {v.cancel_reason && <><dt>Cancelled</dt><dd>{v.cancel_reason}</dd></>}
         {v.notes && <><dt>Notes</dt><dd className="pre-line">{v.notes}</dd></>}
       </dl>
 
-      <div className="progress" title={`${v.percent_funded}% funded`}><div style={{ width: `${Math.min(Number(v.percent_funded), 100)}%` }} /></div>
+      <div className="progress" title={`${v.percent_funded}% of the expected funding`}><div style={{ width: `${Math.min(Number(v.percent_funded), 100)}%` }} /></div>
       <p className="muted">
-        {v.percent_funded}% funded · {money(v.total_funded)} received · {money(v.total_fees)} fees · <b>{money(v.total_net)} credited</b> · {money(v.remaining)} remaining
+        {money(v.total_received)} of {money(expected(v))} received ({v.percent_funded}%) · {money(v.remaining)} remaining · Raised {money(v.total_funded)} with {money(v.total_fees)} fees
       </p>
 
       {v.status === 'overage_review' && <div className="error">Someone tried to record more than the {money(v.remaining)} left on this voucher. Check it with the issuer.</div>}
@@ -216,19 +207,19 @@ export function VoucherDialog({ id, onClose, onChanged }: { id: string; onClose:
         </div>
       )}
 
-      {panel === 'fund' && <FundPanel voucher={v} onDone={changed} onCancel={() => setPanel(null)} onOverage={() => setVersion(n => n + 1)} />}
+      {panel === 'fund' && <FundPanel voucher={v} funding={q.data!.funding} onDone={changed} onCancel={() => setPanel(null)} onOverage={() => setVersion(n => n + 1)} />}
 
       <h3 className="dialog-section">Funding</h3>
       {q.data!.funding.length === 0 ? <p className="muted">Nothing received yet. No money counts toward the balance until it arrives.</p> : (
         <div className="table-wrap dialog-table"><table className="grid">
-          <thead><tr><th>Date</th><th>Received</th><th>Fee</th><th>Net credited</th><th>Bank ref</th><th /></tr></thead>
+          <thead><tr><th>Date</th><th className="num">Amount received</th><th className="num">Fee</th><th className="num">Raised (gross)</th><th>Bank ref</th><th /></tr></thead>
           <tbody>
             {q.data!.funding.map(f => (
               <tr key={f.id}>
                 <td>{dateTime(f.created_at)}</td>
-                <td>{money(f.amount)}</td>
-                <td>{money(f.fee)}</td>
-                <td>{money(f.net_donation)}</td>
+                <td className="num">{money(f.net_donation ?? Number(f.amount) - Number(f.fee ?? 0))}</td>
+                <td className="num">{money(f.fee)}</td>
+                <td className="num">{money(f.amount)}</td>
                 <td>{f.bank_reference}</td>
                 <td>
                   {f.status !== 'completed' && <StatusPill value={f.status[0].toUpperCase() + f.status.slice(1)} />}
@@ -261,25 +252,29 @@ export function VoucherDialog({ id, onClose, onChanged }: { id: string; onClose:
   );
 }
 
-function FundPanel({ voucher: v, onDone, onCancel, onOverage }: { voucher: Row; onDone: () => void; onCancel: () => void; onOverage: () => void }) {
+/** Amount received is the cash that arrived (after the issuer's fee). The preview shows the fee this entry carries and
+ *  the gross it raises; the cash itself is recorded as typed. */
+function FundPanel({ voucher: v, funding, onDone, onCancel, onOverage }: { voucher: Row; funding: Row[]; onDone: () => void; onCancel: () => void; onOverage: () => void }) {
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(localToday());
   const [bank, setBank] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const n = Number(amount) || 0;
-  const fee = feeOn(v, n);
-  const net = n - fee;
+  const counting = funding.filter(f => f.status === 'completed' || f.status === 'collect');
+  const prior = { received: Number(v.total_received ?? 0), fees: counting.reduce((t, f) => t + Number(f.fee ?? 0), 0), entries: counting.length };
+  const fee = fundingFee(v as never, n, prior);
+  const left = Number(v.remaining);
+  const over = n > left + 0.000001;
 
   async function save() {
-    if (net < 0 && !confirm(`This fee exceeds the amount received. Net Credited will be -${money(-net)}. Please confirm this is correct.`)) return;
     setBusy(true);
     setError(null);
     const { data, error: e } = await supabase.rpc('add_voucher_funding', { p_voucher: v.id, p_amount: n, p_date: date, p_bank_reference: bank || null });
     setBusy(false);
     if (e) return setError(e.message);
     if (!data.ok) {
-      setError(`That's more than the ${money(data.remaining)} left on this voucher, so nothing was recorded. It's flagged for review.`);
+      setError(`That's more than the ${money(data.remaining)} still expected on this voucher, so nothing was recorded. It's flagged for review.`);
       return onOverage();
     }
     onDone();
@@ -288,11 +283,14 @@ function FundPanel({ voucher: v, onDone, onCancel, onOverage }: { voucher: Row; 
   return (
     <div className="panel-box">
       <div className="fields">
-        <label className="field"><span>Amount received *</span><input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)} /></label>
+        <label className="field"><span>Amount received *</span><input type="number" step="0.01" min="0" value={amount} onChange={e => setAmount(e.target.value)} />
+          <small className="muted">The cash that arrived, after the issuer's fee. Up to {money(left)} is still expected.</small></label>
         <label className="field"><span>Date received *</span><input type="date" value={date} onChange={e => setDate(e.target.value)} /></label>
         <label className="field"><span>Bank reference</span><input value={bank} onChange={e => setBank(e.target.value)} /></label>
       </div>
-      {n > 0 && <p className={net < 0 ? 'amount-neg' : 'muted'}>Fee {money(fee)} · Net credited {money(net)}</p>}
+      {n > 0 && (over
+        ? <p className="amount-neg">That's more than the {money(left)} still expected on this voucher.</p>
+        : <p className="muted">Received {money(n)} · Fee {money(fee)} · Raised (gross) {money(n + fee)} · Remaining after this {money(Math.max(left - n, 0))}</p>)}
       {error && <div className="error">{error}</div>}
       <div className="form-actions">
         <div className="spacer" />

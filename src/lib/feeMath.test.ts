@@ -22,6 +22,7 @@ describe('fees round up, nets round down', () => {
     expect(sql).toContain('v_fee := coalesce(p_fee, public.fee_up(case v.fee_type');
     expect(sql).not.toMatch(/trunc\(/);
     expect(sql).toContain('else round(v_fee_total * v_amount / v_total, 2) end;');   // splits divide a recorded fee
-    expect(readFileSync('src/pages/Vouchers.tsx', 'utf8')).toContain('feeUp(pctPart + Number(r.fee_flat))');
+    // The voucher preview's math lives in lib/voucherFunding (fees on the face value, 2026-12-27).
+    expect(readFileSync('src/lib/voucherFunding.ts', 'utf8')).toContain('feeUp(Number(v.face_value) * Number(v.fee_percent ?? 0) / 100)');
   });
 });

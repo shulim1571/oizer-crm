@@ -50,6 +50,10 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 - **New pledge** and **New vouchers** are tabs on New Donation; they open the pledge or voucher form. After a voucher is
   logged, its **voucher ref #** (VCH-...) is shown: write it on the physical voucher. The voucher form also has the
   **Issuer's ref. #** (the issuer's own number). Batch entry is on a campaign's More menu.
+- **Voucher funding**: a voucher shows its Face value, Fee and **Expected funding** (face value minus the fee: $148
+  for a $150 voucher with a $2 fee). On a voucher, **Add funding** takes the **Amount received**: the cash that
+  arrived, after the issuer's fee; don't take the fee off it. The campaign's Raised counts the gross ($150), Fees the
+  fee ($2), and the balance grows by the cash ($148). A flat fee is charged once, on the first funding.
 - **Charge a card** (admins): on New Donation or a campaign's Donations tab. Can save the card and set up a
   recurring charge; new recurring charges default to a set number of payments.
 - **Transactions** is one list with a **Date** range above it (All time, Last 7 days, 30 days, 60 days, Last year or a

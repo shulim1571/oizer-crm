@@ -80,6 +80,29 @@ describe('reconciliation items', () => {
     expect((await q(db, `select fee, manual_fee from public.donations where id = 'card-1'`))[0]).toEqual({ fee: '1.08', manual_fee: '1.08' });
   });
 
+  // Shulim, 2026-12-27: a certificate line is its gross with the issuer's fee beside it; the cash funds the voucher.
+  it('funds a voucher with the cash the deposit paid ($150 certificate, $2 fee: $148), and stops when it pays more than expected', async () => {
+    const [{ id: v }] = await q<{ id: string }>(db, `insert into public.vouchers (campaign_id, issuer, face_value, fee_type, fee_flat, issuer_number) values ('1003', 'Voucher — OJC Fund', 150, 'flat', 2, 'B-SAMPLE-2') returning id`);
+    await q(db, `insert into public.voucher_lines (voucher_id, cert_number, amount) values ($1, 'C-0150', 150)`, [v]);
+    const dep = await record(db, { kind: 'ojc_ach', issuer: 'OJC', issuer_ref: 'ACH-SAMPLE-3', deposit_date: '2026-11-19', gross: 150, fees: 2, net: 148, lines: [
+      { kind: 'certificate', ref: 'C-0150', amount: 150, fee: 2, line_date: '2026-11-18' }] });
+    for (const l of await lines(db, dep)) await q(db, `select public.deposit_line_decide($1, 'match')`, [l.id]);
+    await q(db, `select public.deposit_decide($1, 'confirm')`, [dep]);
+    expect((await q(db, `select amount, fee, net_donation from public.donations where voucher_id = $1`, [v]))).toEqual([{ amount: '150.00', fee: '2.00', net_donation: '148.00' }]);
+    expect((await q(db, `select status, total_received, remaining from public.voucher_list where id = $1`, [v]))[0]).toEqual({ status: 'funded', total_received: '148.00', remaining: '0.00' });
+
+    // A deposit that pays more than the voucher expects: refused, nothing marked funded, the deposit stays open.
+    const [{ id: w }] = await q<{ id: string }>(db, `insert into public.vouchers (campaign_id, issuer, face_value, fee_type, fee_flat, issuer_number) values ('1003', 'Voucher — OJC Fund', 100, 'flat', 2, 'B-SAMPLE-3') returning id`);
+    await q(db, `insert into public.voucher_lines (voucher_id, cert_number, amount) values ($1, 'C-0200', 200)`, [w]);
+    const dep2 = await record(db, { kind: 'ojc_ach', issuer: 'OJC', issuer_ref: 'ACH-SAMPLE-4', deposit_date: '2026-11-19', net: 198, lines: [
+      { kind: 'certificate', ref: 'C-0200', amount: 200, fee: 2, line_date: '2026-11-18' }] });
+    for (const l of await lines(db, dep2)) await q(db, `select public.deposit_line_decide($1, 'match')`, [l.id]);
+    await expect(q(db, `select public.deposit_decide($1, 'confirm')`, [dep2])).rejects.toThrow(/expects only \$98\.00 more, but this deposit paid \$198\.00/);
+    expect((await q(db, `select status from public.voucher_lines where voucher_id = $1`, [w]))[0].status).not.toBe('funded');
+    expect((await q(db, `select status from public.deposits where id = $1`, [dep2]))[0].status).not.toBe('confirmed');
+    expect((await q(db, `select count(*)::int n from public.donations where voucher_id = $1`, [w]))[0].n).toBe(0);
+  });
+
   it('creates a missing gift from a line, with the donor from the report, the issuer as method, and a fee review if the fee differs', async () => {
     await db.query(`insert into public.donors (org_id, id, first_name, last_name, ojc_id) values ($1, 'dsample', 'Sample', 'Person', 'OJC-ACCT-1')`, [OIZER]);
     const dep = await record(db, { kind: 'ojc_ach', issuer: 'OJC', issuer_ref: 'ACH-SAMPLE-2', deposit_date: '2026-11-19', net: 70, lines: [
