@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { PGlite } from '@electric-sql/pglite';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { ADMIN, MANAGER_1, OIZER, as, rows, seededDb } from './harness';
@@ -101,7 +102,7 @@ describe('donor phone line', () => {
       JSON.stringify({ xResult: 'A', xRefNum: 'pi_Sample1', xToken: 'stripe:cus_Sample1:pm_SampleCard1', xMaskedCardNumber: 'xxxxxxxxxxxx1111', xCardType: 'Visa', xExp: '1230' })])).r;
     expect(r).toMatchObject({ status: 'approved', ref_num: 'pi_Sample1' });
     const [d] = (await db.query<Record<string, any>>(`select amount, status, source, created_by, card_last4, name from public.donations where id = $1`, [r.donation_id])).rows;
-    expect(d).toMatchObject({ amount: '36.00', status: 'completed', source: 'Online', created_by: 'Phone donation line', card_last4: '1111', name: 'Sample Donor' });
+    expect(d).toMatchObject({ amount: '36.00', status: 'completed', source: 'Phone', created_by: 'Phone donation line', card_last4: '1111', name: 'Sample Donor' });
     const [rec] = (await db.query<Record<string, any>>(`select frequency, status, payments_made from public.recurring_donations where id = $1`, [r.recurring_id])).rows;
     expect(rec).toMatchObject({ frequency: 'monthly', status: 'active', payments_made: 1 });
     // The kept card is the Stripe customer and payment method, encrypted like any token; the recurring job reads it back.
@@ -554,5 +555,65 @@ describe('donor phone line', () => {
     // The stored id itself works too, and a number for no active campaign is refused.
     expect((await svc(db, `select public.donor_line_begin_quick($1, $2, 'AS-1007', 36, 'card', null) r`, [OIZER, CALL])).r.campaign).toBe('AS-1007');
     await expect(svc(db, `select public.donor_line_begin_quick($1, $2, '1010', 36, 'card', null)`, [OIZER, CALL])).rejects.toThrow(/isn't taking donations/);
+  });
+
+  // Phone gifts' source (Moshe Henig, 2026-12-27): "Phone donation", with the online payment page's fees.
+  const creditCardFee = () => db.query(`update public.payment_methods set fee_type = 'percent', fee_percent = 3, fee_flat = 0 where org_id = $1 and lower(name) = 'credit card'`, [OIZER]);
+  const phoneGift = async (amount = 36) => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550199', '{}')`, [CALL, OIZER]);
+    const g = (await svc(db, `select public.donor_line_begin_quick($1, $2, '1001', $3, 'card', null) r`, [OIZER, CALL, amount])).r;
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id]);
+    return (await svc(db, `select public.record_gateway_result($1, $2, '{"xResult":"A","xRefNum":"pi_SampleSrc1"}') r`, [OIZER, g.id])).r;
+  };
+  const pageGift = async (amount = 36) => {
+    const g = (await svc(db, `select public.begin_public_payment($1, '1001', $2, false, $3, '{}', '203.0.113.7', null, 'card', null, null) r`,
+      [OIZER, amount, JSON.stringify({ first_name: 'Sample', last_name: 'Online', phone: '7185550144' })])).r;
+    await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, g.id]);
+    return (await svc(db, `select public.record_gateway_result($1, $2, '{"xResult":"A","xRefNum":"SOLA-SRC-1"}') r`, [OIZER, g.id])).r;
+  };
+  const sourced = async (id: string) => (await db.query<Record<string, any>>(`select source, fee, net_donation, amount, created_by from public.donations where id = $1`, [id])).rows[0];
+
+  it('records a phone-line gift with the "Phone donation" source and the online payment page\'s fee', async () => {
+    await creditCardFee();
+    const phone = await sourced((await phoneGift(36)).donation_id);
+    const page = await sourced((await pageGift(36)).donation_id);
+    expect(phone).toMatchObject({ source: 'Phone', created_by: 'Phone donation line', amount: '36.00' });
+    expect(page.source).toBe('Online');
+    expect(Number(phone.fee)).toBeGreaterThan(0);
+    expect([phone.fee, phone.net_donation]).toEqual([page.fee, page.net_donation]);   // identical to the online page's
+    expect((await svc(db, `select public.fee_processor('Phone', null, 'pi_SampleSrc1') p`)).p).toBe('sola');   // the online page's processor rule
+    // Shown and reported as "Phone donation", in the Phone category.
+    expect((await db.query<{ name: string }>(`select name from public.sources where org_id = $1 and id = 'Phone'`, [OIZER])).rows[0].name).toBe('Phone donation');
+    const [line] = (await db.query<Record<string, any>>(`select source_tag, source_category from public.source_lines where org_id = $1 and source = 'Phone'`, [OIZER])).rows;
+    expect(line).toEqual({ source_tag: 'Phone donation', source_category: 'Phone' });
+  });
+
+  it('moves phone-line gifts already recorded to "Phone donation" without touching their fees or any online page gift', async () => {
+    await creditCardFee();
+    // As recorded before this change: the phone line's gifts came in as Online.
+    await db.query(`insert into public.donations (org_id, id, campaign_id, type, status, amount, payment_method, source, created_by, gateway_id) values
+      ($1, 'ph-done', '1001', 'Payment', 'completed', 100, 'Credit Card', 'Online', 'Phone donation line', 'pi_SampleOld1'),
+      ($1, 'ph-fail', '1001', 'Payment', 'failed', 50, 'Credit Card', 'Online', 'Phone donation line', 'pi_SampleOld2'),
+      ($1, 'ph-void', '1001', 'Payment', 'completed', 70, 'Credit Card', 'Online', 'Phone donation line', 'pi_SampleOld3'),
+      ($1, 'web-1', '1001', 'Payment', 'completed', 100, 'Credit Card', 'Online', 'Online payment page', 'SOLA-OLD-1')`, [OIZER]);
+    await db.query(`update public.donations set status = 'voided' where id = 'ph-void'`);
+    await db.query(`select public.refund_part($1, 'ph-done', 10, current_date, 'Sample part refund', 'Credit Card')`, [OIZER]);
+    const before = (await db.query<Record<string, any>>(`select id, fee, net_donation, status from public.donations where id in ('ph-done', 'ph-fail', 'ph-void', 'web-1') or refund_of = 'ph-done' order by id`)).rows;
+    // The migration again (it's safe to run twice).
+    await db.exec(readFileSync('supabase/migrations/20261222011800_phone_donation_source.sql', 'utf8'));
+    await db.exec(readFileSync('supabase/migrations/20261222011800_phone_donation_source.sql', 'utf8'));
+    const after = (await db.query<Record<string, any>>(`select id, fee, net_donation, status from public.donations where id in ('ph-done', 'ph-fail', 'ph-void', 'web-1') or refund_of = 'ph-done' order by id`)).rows;
+    expect(after).toEqual(before);   // fees, nets and statuses exactly as they were
+    const src = Object.fromEntries((await db.query<{ id: string; source: string; refund_of: string | null }>(
+      `select id, source, refund_of from public.donations where id in ('ph-done', 'ph-fail', 'ph-void', 'web-1') or refund_of = 'ph-done'`)).rows
+      .map(r => [r.refund_of ? 'refund' : r.id, r.source]));
+    expect(src).toEqual({ 'ph-done': 'Phone', 'ph-fail': 'Phone', 'ph-void': 'Phone', refund: 'Phone', 'web-1': 'Online' });
+  });
+
+  it('every organization has the "Phone donation" source, new ones too', async () => {
+    const other = '00000000-0000-4000-8000-0000000000dd';
+    await db.query(`insert into public.organizations (id, name, slug) values ($1, 'Sample Source Org', 'sample-source-org')`, [other]);
+    expect((await db.query<{ name: string }>(`select name from public.sources where org_id = $1 and id = 'Phone'`, [other])).rows[0].name).toBe('Phone donation');
   });
 });
