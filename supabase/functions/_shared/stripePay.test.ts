@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { achStatus, bankIntent, bankIntentResult, chargeSaved, form, phoneAch, phoneGift, reverse } from './stripePay.ts';
+import { STRIPE_VERSION, achStatus, bankIntent, bankIntentResult, chargeSaved, form, phoneAch, phoneGift, reverse } from './stripePay.ts';
 
 // Stripe for the donor phone line (Shulim, 2026-12-16). Sample data only: made-up keys and ids.
 const KEY = 'sk_test_SAMPLEsample0000';
@@ -182,7 +182,7 @@ describe('Stripe bank accounts (ACH) by phone', () => {
     const r = await phoneAch(s.f, KEY, 'pm_SampleBank1', GIFT, DONOR);
     expect(r).toEqual({ state: 'verifying', result: { xResult: 'A', xRefNum: 'pi_A', xAuthAmount: '50.00', xMaskedAccountNumber: 'xxxxx6789', xCardType: 'STRIPE TEST BANK' } });
     expect(s.sent.map(x => [x.path, x.key])).toEqual([['customers', 'INV-A1-customer'], ['payment_methods/pm_SampleBank1', 'INV-A1-billing'], ['payment_intents', 'INV-A1-charge']]);
-    expect(s.sent[2].body).toMatchObject({ customer: 'cus_A', 'payment_method_types[]': 'us_bank_account', 'payment_method_options[us_bank_account][verification_method]': 'microdeposits',
+    expect(s.sent[2].body).toMatchObject({ customer: 'cus_A', 'allowed_payment_method_types[]': 'us_bank_account', 'payment_method_options[us_bank_account][verification_method]': 'microdeposits',
       'mandate_data[customer_acceptance][type]': 'offline', confirm: 'true', amount: '5000' });
     expect(s.sent[2].body.setup_future_usage).toBeUndefined();   // one-time gifts only
   });
@@ -224,7 +224,7 @@ describe('instant bank login (Stripe Financial Connections)', () => {
     const r = await bankIntent(s.f, KEY, { kind: 'sale', amount: 700, invoice: 'INV-W1', recurring: false, description: 'Donation' }, { name: 'Sample Donor', email: 'sample@example.org' });
     expect(r).toEqual({ intent: 'pi_W1', client_secret: 'pi_W1_secret_sample' });
     expect(s.sent.map(x => [x.path, x.key])).toEqual([['payment_intents', 'INV-W1-intent']]);
-    expect(s.sent[0].body).toMatchObject({ amount: '70000', currency: 'usd', 'payment_method_types[]': 'us_bank_account',
+    expect(s.sent[0].body).toMatchObject({ amount: '70000', currency: 'usd', 'allowed_payment_method_types[]': 'us_bank_account',
       'payment_method_options[us_bank_account][financial_connections][permissions][]': 'payment_method',
       'payment_method_options[us_bank_account][verification_method]': 'instant', 'metadata[invoice]': 'INV-W1' });
     expect(s.sent[0].body.customer).toBeUndefined();
@@ -267,7 +267,7 @@ describe('instant bank login (Stripe Financial Connections)', () => {
     let raw: URLSearchParams | null = null;
     const f = (async (_u: string, init: any) => { raw = init.body; return new Response(JSON.stringify({ id: 'pi_R2', status: 'succeeded', amount: 100 }), { status: 200 }); }) as unknown as typeof fetch;
     await chargeSaved(f, KEY, 'stripe:cus_W2:pm_SampleBank2', { amount: 1, invoice: 'INV-R2' }, 'k');
-    expect(raw!.getAll('payment_method_types[]')).toEqual(['card', 'us_bank_account']);
+    expect(raw!.getAll('allowed_payment_method_types[]')).toEqual(['card', 'us_bank_account']);
   });
 });
 
@@ -279,5 +279,48 @@ describe('payment page give function (source check)', () => {
     expect(src).not.toMatch(/b\.(intent|stripe_intent|client_secret)/);
     expect(src).not.toMatch(/sk_(live|test)_|pk_(live|test)_/);
     expect(src).toContain("rpc('begin_public_stripe_bank'");
+  });
+});
+
+// Stripe API 2026-09-30.endive removed payment_method_types from PaymentIntents and SetupIntents (live, 2026-12-28:
+// "The payment_method_types parameter is no longer supported"). Every request pins the version, none sends the old
+// parameter, and each intent names its types with allowed_payment_method_types.
+describe('Stripe API version and payment method types', () => {
+  it('every Stripe request pins the API version and never sends payment_method_types', async () => {
+    const seen: { url: string; version: string; body: URLSearchParams | null }[] = [];
+    const f = (async (url: string, init: any = {}) => {
+      seen.push({ url, version: init.headers?.['Stripe-Version'], body: init.body ?? null });
+      const path = url.replace('https://api.stripe.com/v1/', '');
+      const body = path.startsWith('customers') ? { id: 'cus_V' }
+        : path.startsWith('setup_intents') ? { id: 'seti_V', client_secret: 'cs', status: 'succeeded', payment_method: { id: 'pm_SampleCard1', card: { last4: '4242' } } }
+        : path.startsWith('refunds') ? { id: 're_V', status: 'succeeded', amount: 100 }
+        : { id: 'pi_V', client_secret: 'cs', status: 'succeeded', amount: 100, payment_method: { id: 'pm_SampleCard1', card: { last4: '4242' } } };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as unknown as typeof fetch;
+    await phoneGift(f, KEY, 'pm_SampleCard1', { kind: 'sale', amount: 1, invoice: 'V1', recurring: true }, { name: 'S' });
+    await phoneGift(f, KEY, 'pm_SampleCard1', { kind: 'save', amount: 1, invoice: 'V2', recurring: true }, { name: 'S' });
+    await chargeSaved(f, KEY, 'stripe:cus_V:pm_SampleCard1', { amount: 1, invoice: 'V3' }, 'k3');
+    await bankIntent(f, KEY, { kind: 'sale', amount: 700, invoice: 'V4', recurring: false }, { name: 'S', email: 's@example.org' });
+    await bankIntent(f, KEY, { kind: 'save', amount: 700, invoice: 'V5', recurring: true }, { name: 'S', email: 's@example.org' });
+    await bankIntentResult(f, KEY, 'pi_V');
+    await reverse(f, KEY, { kind: 'refund', invoice: 'V6', ref: 'pi_V' });
+    expect(seen.length).toBeGreaterThan(8);
+    for (const r of seen) {
+      expect(r.version).toBe(STRIPE_VERSION);
+      expect(r.body ? [...r.body.keys()].filter(k => k.startsWith('payment_method_types')) : []).toEqual([]);
+    }
+    const types = (path: string) => seen.filter(r => r.url.endsWith(path) && r.body).map(r => r.body!.getAll('allowed_payment_method_types[]'));
+    expect(types('/payment_intents')).toEqual([['card'], ['card', 'us_bank_account'], ['us_bank_account']]);   // phone card, saved, bank login
+    expect(types('/setup_intents')).toEqual([['card'], ['us_bank_account']]);                                  // phone card saved, bank login later
+    expect(STRIPE_VERSION).toBe('2026-09-30.endive');
+  });
+
+  it('the bank login keeps its Financial Connections options with the allowed type', async () => {
+    const s = stripe2({ 'POST payment_intents': { status: 200, body: { id: 'pi_V7', client_secret: 'cs7' } } });
+    await bankIntent(s.f, KEY, { kind: 'sale', amount: 951, invoice: 'V7', recurring: false }, { name: 'Sample Donor', email: 'sample@example.org' });
+    expect(s.sent[0].body).toMatchObject({ amount: '95100', 'allowed_payment_method_types[]': 'us_bank_account',
+      'payment_method_options[us_bank_account][financial_connections][permissions][]': 'payment_method',
+      'payment_method_options[us_bank_account][verification_method]': 'instant' });
+    expect(Object.keys(s.sent[0].body).some(k => k.startsWith('payment_method_types'))).toBe(false);
   });
 });

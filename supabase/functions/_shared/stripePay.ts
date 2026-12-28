@@ -8,6 +8,13 @@
 // The saved card's token is "stripe:<customer id>:<payment method id>" (encrypted in donor_cards like any token).
 
 export const STRIPE_API = 'https://api.stripe.com/v1';
+/**
+ * The Stripe API version every request is made with (2026-12-28). From 2026-09-30.endive, PaymentIntents and
+ * SetupIntents no longer take payment_method_types (Stripe answers 400 payment_method_types_no_longer_supported);
+ * allowed_payment_method_types restricts an intent to the listed types instead (accepted since 2026-07-29.dahlia).
+ * Pinning the version keeps that true whatever an organization's Stripe account defaults to.
+ */
+export const STRIPE_VERSION = '2026-09-30.endive';
 export const STRIPE_TOKEN = /^stripe:(cus_[A-Za-z0-9]+):(pm_[A-Za-z0-9]+)$/;
 export const PM_ID = /^pm_[A-Za-z0-9]{8,}$/;
 
@@ -34,7 +41,7 @@ export function form(fields: Record<string, unknown>): URLSearchParams {
 async function call(f: Fetch, secret: string, path: string, fields: Record<string, unknown>, idempotencyKey: string): Promise<{ ok: boolean; status: number; body: any }> {
   const res = await f(`${STRIPE_API}/${path}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/x-www-form-urlencoded', 'Idempotency-Key': idempotencyKey },
+    headers: { Authorization: `Bearer ${secret}`, 'Stripe-Version': STRIPE_VERSION, 'Content-Type': 'application/x-www-form-urlencoded', 'Idempotency-Key': idempotencyKey },
     body: form(fields), signal: AbortSignal.timeout(30000),
   });
   const body = await res.json().catch(() => null);
@@ -101,13 +108,13 @@ export async function phoneGift(f: Fetch, secret: string, pm: string, g: Gift, d
     customer = String(c.body.id);
   }
   if (g.kind === 'save') {
-    const s = await call(f, secret, 'setup_intents', { customer, payment_method: pm, confirm: true, usage: 'off_session', metadata: meta(g), expand: ['payment_method'] }, `${g.invoice}-setup`);
+    const s = await call(f, secret, 'setup_intents', { customer, payment_method: pm, allowed_payment_method_types: ['card'], confirm: true, usage: 'off_session', metadata: meta(g), expand: ['payment_method'] }, `${g.invoice}-setup`);
     if (!s.ok) return refused(s.status, s.body);
     if (s.body.status !== 'succeeded') return { xResult: 'D', xRefNum: String(s.body.id), xError: 'The card couldn\'t be saved. Please use another card.' };
     return { xResult: 'A', xRefNum: String(s.body.id), ...card(s.body.payment_method), xToken: `stripe:${customer}:${pm}` };
   }
   const p = await call(f, secret, 'payment_intents', {
-    amount: cents(g.amount), currency: 'usd', payment_method: pm, customer, confirm: true, error_on_requires_action: true,
+    amount: cents(g.amount), currency: 'usd', payment_method: pm, customer, allowed_payment_method_types: ['card'], confirm: true, error_on_requires_action: true,
     ...(customer ? { setup_future_usage: 'off_session' } : {}), description: g.description, metadata: meta(g), expand: ['payment_method'],
   }, `${g.invoice}-charge`);
   if (!p.ok) return refused(p.status, p.body);
@@ -121,7 +128,7 @@ export async function chargeSaved(f: Fetch, secret: string, token: string, g: Om
   if (!m) return { xResult: 'E', xError: 'The saved card is no longer on file' };
   // A kept card or a kept bank account (the web page's instant bank login): either type may be charged.
   const p = await call(f, secret, 'payment_intents', {
-    amount: cents(g.amount), currency: 'usd', customer: m[1], payment_method: m[2], payment_method_types: ['card', 'us_bank_account'], off_session: true, confirm: true,
+    amount: cents(g.amount), currency: 'usd', customer: m[1], payment_method: m[2], allowed_payment_method_types: ['card', 'us_bank_account'], off_session: true, confirm: true,
     description: g.description, metadata: { invoice: g.invoice, source: 'FundBase recurring' }, expand: ['payment_method'],
   }, `${key}-charge`);
   if (!p.ok) return refused(p.status, p.body);
@@ -130,7 +137,7 @@ export async function chargeSaved(f: Fetch, secret: string, token: string, g: Om
 
 /** A Stripe GET (no idempotency key needed). Throws like call() when nothing is known. */
 async function read(f: Fetch, secret: string, path: string): Promise<{ ok: boolean; status: number; body: any }> {
-  const res = await f(`${STRIPE_API}/${path}`, { headers: { Authorization: `Bearer ${secret}` }, signal: AbortSignal.timeout(30000) });
+  const res = await f(`${STRIPE_API}/${path}`, { headers: { Authorization: `Bearer ${secret}`, 'Stripe-Version': STRIPE_VERSION }, signal: AbortSignal.timeout(30000) });
   const body = await res.json().catch(() => null);
   if (res.status >= 500 || !body) throw new Error(`stripe ${path}: ${res.status}`);
   return { ok: res.ok, status: res.status, body };
@@ -192,7 +199,7 @@ export async function phoneAch(f: Fetch, secret: string, pm: string, g: { amount
   const m = await call(f, secret, `payment_methods/${pm}`, { billing_details: { name: d.name, email: d.email } }, `${g.invoice}-billing`);
   if (!m.ok) return { result: refused(m.status, m.body) };
   const p = await call(f, secret, 'payment_intents', {
-    amount: cents(g.amount), currency: 'usd', customer: c.body.id, payment_method: pm, payment_method_types: ['us_bank_account'],
+    amount: cents(g.amount), currency: 'usd', customer: c.body.id, payment_method: pm, allowed_payment_method_types: ['us_bank_account'],
     payment_method_options: { us_bank_account: { verification_method: 'microdeposits' } },
     mandate_data: { customer_acceptance: { type: 'offline' } }, confirm: true,
     description: g.description, metadata: { invoice: g.invoice, source: 'FundBase phone line' }, expand: ['payment_method'],
@@ -250,9 +257,9 @@ export async function bankIntent(f: Fetch, secret: string, g: { kind: 'sale' | '
     customer = String(c.body.id);
   }
   const r = g.kind === 'save'
-    ? await call(f, secret, 'setup_intents', { customer, usage: 'off_session', payment_method_types: ['us_bank_account'], payment_method_options: BANK_OPTIONS, metadata }, `${g.invoice}-setup`)
+    ? await call(f, secret, 'setup_intents', { customer, usage: 'off_session', allowed_payment_method_types: ['us_bank_account'], payment_method_options: BANK_OPTIONS, metadata }, `${g.invoice}-setup`)
     : await call(f, secret, 'payment_intents', {
-        amount: cents(g.amount), currency: 'usd', customer, payment_method_types: ['us_bank_account'], payment_method_options: BANK_OPTIONS,
+        amount: cents(g.amount), currency: 'usd', customer, allowed_payment_method_types: ['us_bank_account'], payment_method_options: BANK_OPTIONS,
         ...(customer ? { setup_future_usage: 'off_session' } : {}), description: g.description, metadata,
       }, `${g.invoice}-intent`);
   if (!r.ok) return { error: refused(r.status, r.body) };
