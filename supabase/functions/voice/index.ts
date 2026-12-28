@@ -51,10 +51,13 @@ const say = (t: string) => `<Say voice="${VOICE}">${esc(t)}</Say>`;
 const money = (n: number) => `${n < 0 ? 'minus ' : ''}$${Math.abs(n).toFixed(2)}`;
 // Read digits one by one so "1001" isn't "one thousand and one".
 const spell = (id: string) => id.split('').join(' ');
+// A campaign's number as the caller knows it: AppSheet's campaigns are stored as AS-<number>; the caller keys and hears
+// just the number (Moshe Henig, 2026-12-27).
+const spellCampaign = (id: string) => spell(id.replace(/^AS-/i, ''));
 
 interface Campaign { id: string; name: string; raised: number; expenses: number; balance: number; pending: number }
 const summary = (c: Campaign) =>
-  `Campaign ${spell(c.id)}, ${c.name}. Raised ${money(c.raised)}. Expenses ${money(c.expenses)}. Balance ${money(c.balance)}.` +
+  `Campaign ${spellCampaign(c.id)}, ${c.name}. Raised ${money(c.raised)}. Expenses ${money(c.expenses)}. Balance ${money(c.balance)}.` +
   (c.pending ? ` Pending ${money(c.pending)}.` : '');
 
 Deno.serve(async req => {
@@ -79,7 +82,7 @@ Deno.serve(async req => {
     `</Gather>${say('We didn’t get a number. Goodbye.')}<Hangup/>`;
   const askPin = (campaign: string, tries: number, lead = '') =>
     `<Gather input="dtmf" finishOnKey="#" timeout="8" action="voice?step=pin&amp;c=${encodeURIComponent(campaign)}&amp;n=${tries}${keep}">` +
-    say(`${lead}Enter the PIN for campaign ${spell(campaign)}, then press pound.`) + `</Gather>${say('Goodbye.')}<Hangup/>`;
+    say(`${lead}Enter the PIN for campaign ${spellCampaign(campaign)}, then press pound.`) + `</Gather>${say('Goodbye.')}<Hangup/>`;
 
   // The donation line: the organization's own donation number, offered only while its donor phone line is on (read
   // from the database each time; never hardcoded). If the lookup fails, the balance line works as before.
@@ -153,15 +156,19 @@ Deno.serve(async req => {
       if (r.outcome === 'list') {
         const list = r.campaigns ?? [];
         return twiml(askCampaign(list.length
-          ? `${list.map(c => `Campaign ${spell(c.id)}, ${c.name}, balance ${money(c.balance)}.`).join(' ')} For details, `
+          ? `${list.map(c => `Campaign ${spellCampaign(c.id)}, ${c.name}, balance ${money(c.balance)}.`).join(' ')} For details, `
           : 'This phone has no active campaigns. '));
       }
       return twiml(askCampaign('This phone isn’t registered to a fundraiser. '));
     }
     if (!/^\d{1,10}$/.test(digits)) return twiml(askCampaign('That isn’t a campaign number. '));
-    const r = await answer(digits, null);
+    // The campaign with exactly that number, or else the one stored as AS-<number>; never a deleted one. Any status,
+    // as the balance line has always answered archived and closed campaigns. Unknown: the digits as keyed.
+    const id = await (rpc('phone_campaign_id', { p_org: org.org_id, p_digits: digits, p_any_status: true }) as Promise<string | null>)
+      .catch(e => { console.error('voice: campaign id lookup failed', String(e)); return null; }) ?? digits;
+    const r = await answer(id, null);
     if (r.outcome === 'answered') return reached(r.campaign!);
-    if (r.outcome === 'needs_pin') return twiml(askPin(digits, 1));
+    if (r.outcome === 'needs_pin') return twiml(askPin(r.campaign_id ?? id, 1));
     if (r.outcome === 'locked') return twiml(say('Too many wrong PINs from this phone. Please try again in an hour. Goodbye.') + '<Hangup/>');
     return twiml(askCampaign('There’s no campaign with that number. '));
   }
@@ -183,7 +190,7 @@ Deno.serve(async req => {
     const teams = await teamsOf(campaign).catch(e => { console.error('voice: teams list failed', String(e)); return [] as Team[]; });
     if (!teams.length) return twiml(askCampaign());
     if (step === 'menu') {
-      if (digits === '1') return twiml(askTeam(campaign, teams, `Campaign ${spell(campaign)} has ${teams.length} team${teams.length === 1 ? '' : 's'}. `));
+      if (digits === '1') return twiml(askTeam(campaign, teams, `Campaign ${spellCampaign(campaign)} has ${teams.length} team${teams.length === 1 ? '' : 's'}. `));
       return twiml(askCampaign());
     }
     const choice = /^\d{1,3}$/.test(digits) ? Number(digits) : NaN;

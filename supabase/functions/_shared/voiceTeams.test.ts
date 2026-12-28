@@ -6,7 +6,8 @@ const TOKEN = 'test-twilio-token';
 const BASE = 'https://example.supabase.co';
 let handler: (req: Request) => Promise<Response>;
 let db: { fail?: boolean; known: boolean; teams: { n: number; id: string; name: string; raised: number }[]; reached: string[];
-          donation?: string | null; donationFails?: boolean; donationArgs?: any[] };
+          donation?: string | null; donationFails?: boolean; donationArgs?: any[];
+          ids?: Record<string, string | null>; idArgs?: any[]; idFails?: boolean; lookups?: string[] };
 
 function call(params: Record<string, string>, query = '') {
   const form = new URLSearchParams({ To: '+18456134272', From: '+17185550101', CallSid: 'CA123', ...params });
@@ -32,9 +33,18 @@ beforeAll(async () => {
       (db.donationArgs ??= []).push(args);
       return db.donationFails ? new Response('boom', { status: 500 }) : ok(db.donation ?? null);
     }
-    if (name === 'phone_lookup') return ok(args.p_pin === '4321' || !args.p_pin && db.known
-      ? { outcome: 'answered', campaign: { id: '1002', name: 'Oizer second', raised: 100, expenses: 0, balance: 100, pending: 0 } }
-      : { outcome: 'needs_pin', campaign_id: '1002' });
+    // The campaign id the digits mean (the database: exact, else AS-<digits>); by default the digits themselves.
+    if (name === 'phone_campaign_id') {
+      (db.idArgs ??= []).push(args);
+      if (db.idFails) return new Response('boom', { status: 500 });
+      return ok(db.ids && args.p_digits in db.ids ? db.ids[args.p_digits] : args.p_digits);
+    }
+    if (name === 'phone_lookup') {
+      if (args.p_campaign) (db.lookups ??= []).push(args.p_campaign);
+      return ok(args.p_pin === '4321' || !args.p_pin && db.known
+        ? { outcome: 'answered', campaign: { id: args.p_campaign ?? '1002', name: 'Oizer second', raised: 100, expenses: 0, balance: 100, pending: 0 } }
+        : { outcome: 'needs_pin', campaign_id: args.p_campaign ?? '1002' });
+    }
     // A function returning nothing answers 204 with an empty body, as PostgREST does (the 2026-11-11 outage).
     if (name === 'phone_call_reached') { db.reached.push(args.p_campaign); return new Response(null, { status: 204 }); }
     // The database gives teams only to a known caller on a call that reached the campaign.
@@ -164,5 +174,33 @@ describe('phone line voice', () => {
       expect(says.length).toBeGreaterThan(0);
       for (const tag of says) expect(tag).toBe('<Say voice="Polly.Matthew-Neural">');
     }
+  });
+});
+
+// AppSheet campaign ids (Moshe Henig, 2026-12-27): the caller keys 1005 for a campaign stored as AS-1005.
+describe('phone line campaign numbers and AS- ids', () => {
+  it('looks the digits up (any status, as the balance line always has) and reads the campaign by the number keyed', async () => {
+    db.ids = { '1005': 'AS-1005' };
+    const xml = await call({ Digits: '1005' }, '?step=campaign');
+    expect(db.idArgs).toEqual([{ p_org: 'org', p_digits: '1005', p_any_status: true }]);
+    expect(db.lookups).toEqual(['AS-1005']);
+    expect(xml).toContain('Campaign 1 0 0 5, Oizer second.');
+    expect(xml).not.toContain('A S');
+  });
+
+  it('asks for the PIN of the resolved campaign, by its number', async () => {
+    db.ids = { '1005': 'AS-1005' }; db.known = false;
+    const xml = await call({ Digits: '1005' }, '?step=campaign');
+    expect(xml).toContain('action="voice?step=pin&amp;c=AS-1005&amp;n=1"');
+    expect(xml).toContain('Enter the PIN for campaign 1 0 0 5, then press pound.');
+    expect(await call({ Digits: '4321' }, '?step=pin&c=AS-1005&n=1')).toContain('Campaign 1 0 0 5, Oizer second.');
+  });
+
+  it('keeps the digits when nothing matches or the lookup fails, so the line works as before', async () => {
+    db.ids = { '7777': null };
+    await call({ Digits: '7777' }, '?step=campaign');
+    db.idFails = true;
+    await call({ Digits: '1002' }, '?step=campaign');
+    expect(db.lookups).toEqual(['7777', '1002']);
   });
 });

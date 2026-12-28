@@ -3,7 +3,7 @@
 // so the whole call can be tested without Twilio, Stripe or Sola.
 //
 //   start      the organization comes from the number called (or, when organizations share a number, its code)
-//   campaign   the campaign number
+//   campaign   the campaign number: exactly that campaign, or else the one stored as AS-<number> (from AppSheet)
 //   amount     dollars (star for cents), or one of the page's amounts when it takes no other amount
 //   method     1 credit or debit card, 2 charity card (when the page takes any; otherwise straight to the card)
 //                card: <Pay> takes it on Twilio's PCI account through the organization's Stripe Pay Connector and
@@ -235,11 +235,14 @@ export async function handle(publicUrl: string, form: URLSearchParams, signature
       await put(o.org_id);
       return ok(say(`Thank you for calling the ${o.org_name} donation line.`) + askCampaign());
 
+    // The digits mean the active campaign with exactly that id, or else the one stored as AS-<digits> (campaigns from
+    // AppSheet); never a deleted campaign (phone_campaign_id). The gift is recorded on the stored id.
     case 'campaign': {
       if (!/^\d{1,10}$/.test(digits)) return ok(askCampaign("That isn't a campaign number. "));
-      const p = await loadPage(digits);
-      if (!p) return ok(askCampaign("That campaign isn't taking donations by phone. "));
-      s.campaign = digits; s.campaign_name = String(p.campaign?.name ?? ''); s.page = { page: p.page };
+      const id = await deps.rpc('phone_campaign_id', { p_org: o.org_id, p_digits: digits }).catch(() => null) as string | null;
+      const p = id ? await loadPage(id) : null;
+      if (!id || !p) return ok(askCampaign("That campaign isn't taking donations by phone. "));
+      s.campaign = id; s.campaign_name = String(p.campaign?.name ?? ''); s.page = { page: p.page };
       s.payments = await paymentsOf(p);
       await put(o.org_id);
       return ok(say(`Campaign ${spell(digits)}, ${s.campaign_name}.`) + amountQuestion());

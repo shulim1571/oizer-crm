@@ -514,4 +514,45 @@ describe('donor phone line', () => {
       await expect(rows(db, user, `select public.donor_line_receipt($1, $2, 'A', 'B', 'a@example.org')`, [OIZER, g.id])).rejects.toThrow(/permission denied/);
     }
   });
+
+  // AppSheet campaign ids (Moshe Henig, 2026-12-27): a caller keys 1005 for a campaign stored as AS-1005.
+  const campaigns = async () => {
+    await db.query(`insert into public.campaigns (org_id, id, internal_name, status, deleted_at) values
+      ($1, '1005', 'Deleted test', 'active', now()), ($1, 'AS-1005', 'Sample AppSheet 1005', 'active', null),
+      ($1, '1006', 'Sample numeric 1006', 'active', null), ($1, 'AS-1006', 'Sample AppSheet 1006', 'active', null),
+      ($1, 'AS-1007', 'Sample AppSheet 1007', 'active', null), ($1, 'as-1008', 'Sample lower case 1008', 'active', null),
+      ($1, '1009', 'Sample closed 1009', 'closed', null), ($1, 'AS-1009', 'Sample AppSheet 1009', 'active', null),
+      ($1, 'AS-1010', 'Sample archived 1010', 'archived', null)`, [OIZER]);
+  };
+  const resolve = async (digits: string, any = false) => (await svc(db, `select public.phone_campaign_id($1, $2, $3) id`, [OIZER, digits, any])).id;
+
+  it('finds the campaign for a number keyed in: exact id first, else AS-<number>, never a deleted one', async () => {
+    await campaigns();
+    expect(await resolve('1006')).toBe('1006');            // an active exact match wins over AS-1006
+    expect(await resolve('1005')).toBe('AS-1005');         // the deleted test campaign 1005 is skipped
+    expect(await resolve('1007')).toBe('AS-1007');         // no campaign 1007: AS-1007
+    expect(await resolve('1008')).toBe('as-1008');         // any letter case
+    expect(await resolve('1009')).toBe('AS-1009');         // donation line: active only, so the closed 1009 is skipped
+    expect(await resolve('1009', true)).toBe('1009');      // balance line: any status, as before
+    expect(await resolve('1010')).toBeNull();              // archived: not for donations
+    expect(await resolve('1010', true)).toBe('AS-1010');
+    expect(await resolve('9999')).toBeNull();
+    expect(await resolve('AS-1005')).toBeNull();           // digits only
+    for (const user of [ADMIN, 'anon']) await expect(rows(db, user, `select public.phone_campaign_id($1, '1005')`, [OIZER])).rejects.toThrow(/permission denied/);
+  });
+
+  it('records a phone gift keyed as 1005 on AS-1005, never on the deleted 1005', async () => {
+    await campaigns();
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550199', '{}')`, [CALL, OIZER]);
+    const g = (await svc(db, `select public.donor_line_begin_quick($1, $2, '1005', 36, 'card', null) r`, [OIZER, CALL])).r;
+    expect(g.campaign).toBe('AS-1005');
+    expect((await db.query<{ c: string }>(`select campaign_id c from public.gateway_transactions where id = $1`, [g.id])).rows[0].c).toBe('AS-1005');
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id]);
+    const r = (await svc(db, `select public.record_gateway_result($1, $2, '{"xResult":"A","xRefNum":"pi_SampleAS1"}') r`, [OIZER, g.id])).r;
+    expect((await db.query<{ c: string }>(`select campaign_id c from public.donations where id = $1`, [r.donation_id])).rows[0].c).toBe('AS-1005');
+    // The stored id itself works too, and a number for no active campaign is refused.
+    expect((await svc(db, `select public.donor_line_begin_quick($1, $2, 'AS-1007', 36, 'card', null) r`, [OIZER, CALL])).r.campaign).toBe('AS-1007');
+    await expect(svc(db, `select public.donor_line_begin_quick($1, $2, '1010', 36, 'card', null)`, [OIZER, CALL])).rejects.toThrow(/isn't taking donations/);
+  });
 });

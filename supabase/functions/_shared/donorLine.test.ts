@@ -20,7 +20,7 @@ const nodeSig = (url: string, form: URLSearchParams, token: string) =>
 const STANDARD = [{ prefix: '659997', program: 'Pledger' }, { prefix: '659999', program: 'Donors Fund' }, { prefix: '6900', program: 'OJC' }, { prefix: '8628', program: 'Matbia' }];
 interface World { deps: Deps; calls: { name: string; args: any }[]; fetches: { url: string; init: any }[]; state: Record<string, any> }
 function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: any }; sola?: any; record?: (a: any) => any; begin?: (a: any) => any;
-                    prefixes?: any[]; receiptFails?: boolean } = {}): World {
+                    prefixes?: any[]; receiptFails?: boolean; ids?: Record<string, string | null> } = {}): World {
   const calls: World['calls'] = []; const fetches: World['fetches'] = [];
   const state: Record<string, any> = {};
   const fund: Record<string, any> = {};
@@ -34,7 +34,9 @@ function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: a
       case 'donor_line_get': return state[args.p_call] ?? null;
       case 'donor_line_put': state[args.p_call] = { org_id: args.p_org, caller: args.p_caller, state: JSON.parse(JSON.stringify(args.p_state)) }; return null;
       case 'donor_line_end': delete state[args.p_call]; return null;
-      case 'public_give_page': return args.p_campaign === '1001' ? page : null;
+      case 'public_give_page': return args.p_campaign === '1001' || args.p_campaign === 'AS-1005' ? page : null;
+      // The campaign the digits mean (the database: active, exact id, else AS-<digits>, never deleted).
+      case 'phone_campaign_id': return o.ids && args.p_digits in o.ids ? o.ids[args.p_digits] : args.p_digits === '1001' ? '1001' : null;
       case 'donor_line_begin_quick': return o.begin ? o.begin(args) : { id: 'gw-1', token: 'pub-1', total: 37.6, kind: 'sale', donor_known: false };
       case 'donor_line_fund_put': fund[args.p_call] = { ...(fund[args.p_call] ?? {}), ...args.p_part }; return null;
       case 'donor_line_fund_take': { const v = fund[args.p_call] ?? null; delete fund[args.p_call]; return v; }
@@ -310,5 +312,26 @@ describe('donor phone line', () => {
     expect(lib.match(/`<Say/g)).toEqual(['`<Say']);
     expect(lib).toContain('`<Say voice="${VOICE}">');
     expect(lib).not.toMatch(/\+1\d{10}/);   // no phone numbers in the code
+  });
+
+  // AppSheet campaign ids (Moshe Henig, 2026-12-27): the caller keys 1005 for a campaign stored as AS-1005.
+  it('the caller keys only the number; a campaign stored as AS-<number> is found and the gift is recorded on it', async () => {
+    const w = world({ ids: { '1005': 'AS-1005' } });
+    await step(w, null);
+    const r = (await step(w, 'campaign', { Digits: '1005' })).body;
+    expect(w.calls.find(c => c.name === 'phone_campaign_id')!.args).toEqual({ p_org: ORG, p_digits: '1005' });   // active campaigns only
+    expect(w.calls.filter(c => c.name === 'public_give_page').map(c => c.args.p_campaign)).toEqual(['AS-1005']);
+    expect(r).toContain('Campaign 1 0 0 5, Sample Wedding Fund.');
+    expect(r).not.toContain('A S');
+    expect(w.state[CALL].state.campaign).toBe('AS-1005');
+    await step(w, 'amount', { Digits: '50' });
+    expect(w.calls.find(c => c.name === 'donor_line_begin_quick')!.args).toMatchObject({ p_campaign: 'AS-1005', p_amount: 50 });
+  });
+
+  it('a number that means no active campaign (none, or only a deleted one) isn\'t taking donations', async () => {
+    const w = world({ ids: { '1005': null } });
+    await step(w, null);
+    expect((await step(w, 'campaign', { Digits: '1005' })).body).toContain("That campaign isn't taking donations by phone.");
+    expect(w.calls.some(c => c.name === 'public_give_page')).toBe(false);
   });
 });
