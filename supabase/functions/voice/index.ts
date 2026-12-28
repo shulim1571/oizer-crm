@@ -2,6 +2,9 @@
 // for each step of the call; every request is checked against Twilio's signature. JWT verification is off.
 //
 //   Call in        -> "Enter the campaign number, then pound. Fundraisers, press star for your campaigns."
+//                     When the organization's donor phone line is on (Shulim, 2026-12-28): "To check a campaign
+//                     balance, press 1. To make a donation, press 2." first (step=start); 2 transfers the call to the
+//                     organization's donation number with <Dial> (step=dialed when it ends)
 //   step=campaign  -> a registered fundraiser's campaign is read out; anyone else is asked for the PIN
 //   step=pin       -> the PIN is checked (three tries, five wrong PINs an hour lock the phone)
 //   step=menu      -> after a campaign's numbers, a known caller (donor, fundraiser or admin on file) of a campaign
@@ -16,6 +19,7 @@ import { apiHeaders } from '../_shared/keys.ts';
 const url = Deno.env.get('SUPABASE_URL')!;
 const platformTwilioToken = Deno.env.get('TWILIO_AUTH_TOKEN') ?? null;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const E164 = /^\+[1-9]\d{7,14}$/;
 
 async function rpc(name: string, args: unknown) {
   const res = await fetch(`${url}/rest/v1/rpc/${name}`, {
@@ -75,8 +79,22 @@ Deno.serve(async req => {
     `<Gather input="dtmf" finishOnKey="#" timeout="8" action="voice?step=pin&amp;c=${encodeURIComponent(campaign)}&amp;n=${tries}${keep}">` +
     say(`${lead}Enter the PIN for campaign ${spell(campaign)}, then press pound.`) + `</Gather>${say('Goodbye.')}<Hangup/>`;
 
+  // The donation line: the organization's own donation number, offered only while its donor phone line is on (read
+  // from the database each time; never hardcoded). If the lookup fails, the balance line works as before.
+  const donationNumber = async () =>
+    (await rpc('phone_donation_number', { p_org: org.org_id, p_to: form.get('To') ?? '' })
+      .catch(e => { console.error('voice: donation line lookup failed', String(e)); return null; })) as string | null;
+  const startMenu = (tries: number, lead = '') =>
+    `<Gather input="dtmf" numDigits="1" timeout="8" actionOnEmptyResult="true" action="voice?step=start&amp;n=${tries}${keep}">` +
+    say(`${lead}To check a campaign balance, press 1. To make a donation, press 2.`) + `</Gather>`;
+  // The caller's own number goes along as the caller ID (when it's a real E.164 number), so the donation line still
+  // knows who's calling; the caller hears ringing until the donation line answers.
+  const transfer = (number: string) =>
+    say('Transferring you to our donation line.') +
+    `<Dial${E164.test(from) ? ` callerId="${esc(from)}"` : ''} answerOnBridge="true" timeout="30" action="voice?step=dialed${keep}">${esc(number)}</Dial>`;
+
   const call = form.get('CallSid') ?? '';
-  type Team = { n: number; id: string; name: string; raised: number };
+  type Team ={ n: number; id: string; name: string; raised: number };
   const teamsOf = async (campaign: string): Promise<Team[]> => {
     const list = call ? await rpc('phone_teams', { p_org: org.org_id, p_from: from, p_call: call, p_campaign: campaign }) : [];
     return Array.isArray(list) ? list : [];
@@ -105,7 +123,27 @@ Deno.serve(async req => {
     await rpc('phone_lookup', { p_org: org.org_id, p_channel: 'voice', p_from: from, p_campaign: campaign, p_pin: pin }) as
       { outcome: string; campaign?: Campaign; campaigns?: Campaign[]; campaign_id?: string };
 
-  if (!step) return twiml(askCampaign(`Welcome to ${org.org_name}. `));
+  if (!step) {
+    if (await donationNumber()) return twiml(startMenu(1, `Welcome to ${org.org_name}. `));
+    return twiml(askCampaign(`Welcome to ${org.org_name}. `));
+  }
+
+  // The opening menu: 1 the campaign balance, 2 the donation line. A wrong key or no key asks again (three times).
+  if (step === 'start') {
+    const number = await donationNumber();
+    if (digits === '1' || !number) return twiml(askCampaign());   // (the donation line was turned off meanwhile: balances)
+    if (digits === '2') return twiml(transfer(number));
+    const tries = Number(u.searchParams.get('n') ?? '1');
+    if (tries >= 3) return twiml(say('We didn’t get a choice. Goodbye.') + '<Hangup/>');
+    return twiml(startMenu(tries + 1, digits ? 'That isn’t one of the choices. ' : 'Sorry, we didn’t get that. '));
+  }
+
+  // The transferred call ended: hang up, or say so if the donation line didn't answer.
+  if (step === 'dialed') {
+    const status = form.get('DialCallStatus') ?? '';
+    if (status === 'completed' || status === 'answered') return twiml('<Hangup/>');
+    return twiml(say('We couldn’t reach the donation line right now. Please call again later. Goodbye.') + '<Hangup/>');
+  }
 
   if (step === 'campaign') {
     if (digits === '*' || digits === '') {

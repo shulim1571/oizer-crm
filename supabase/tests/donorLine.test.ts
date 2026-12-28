@@ -429,4 +429,18 @@ describe('donor phone line', () => {
         .rejects.toThrow(/permission denied/);
     }
   });
+
+  // The campaign balance line's transfer to the donation line (Shulim, 2026-12-28).
+  it('gives the balance line the donation number only while the donor phone line is on, and never the number called', async () => {
+    const number = (to: string) => svc(db, `select public.phone_donation_number($1, $2) n`, [OIZER, to]).then(x => x.n);
+    expect(await number('+18456134272')).toBeNull();                       // no donor phone line yet
+    await save(db);
+    expect(await number('+18456134272')).toBe('+18456134801');
+    expect(await number('(845) 613-4801')).toBeNull();                      // that is the donation line itself
+    await save(db, { enabled: false });
+    expect(await number('+18456134272')).toBeNull();
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select public.phone_donation_number($1, '+18456134272')`, [OIZER])).rejects.toThrow(/permission denied/);
+    }
+  });
 });

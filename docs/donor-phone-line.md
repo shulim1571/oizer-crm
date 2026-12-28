@@ -86,6 +86,16 @@ Not deployed, migration not applied: the Stripe account isn't connected in Twili
 Card data never reaches FundBase: only Stripe's ids and the card's brand, last four and expiry. If Stripe's answer
 doesn't come back, nothing is recorded as declined: the attempt stays sent, and the office checks it in Stripe.
 
+## From the campaign balance line
+
+When the organization's donor phone line is on, its campaign balance line (`voice`) opens with "To check a campaign
+balance, press 1. To make a donation, press 2." Pressing 2 says "Transferring you to our donation line." and dials the
+organization's donation number (`<Dial answerOnBridge>`), passing the caller's own number as the caller ID when it's a
+real E.164 number, so the donation line still sees the donor's number. A wrong key or no key asks again (three
+times); if the donation line doesn't answer, the caller is told and the call ends. The number comes from
+`phone_donation_number` (the donor phone line's number, only while it's on, and never the number called). Without
+the donor phone line on, the balance line opens straight on the campaign number, as before.
+
 ## Charity card prefixes
 
 Settings > Messaging > Donor Phone Line > **Charity Card Prefixes**: each organization's own list (prefix → program),
