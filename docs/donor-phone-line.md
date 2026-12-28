@@ -109,6 +109,12 @@ office charges it, and deleting the saved card in FundBase ends any schedule it 
 Costs to know: Twilio about $0.10–$0.15 per card captured (`<Pay>`), plus voice minutes and speech recognition on each
 spoken answer; Stripe's own fee on each charge.
 
+**Twilio Pay fee on the gift** (Shulim, 2026-12-27): each phone card gift taken through `<Pay>` has the organization's
+Twilio Pay fee added to its processing fee, on top of the online card fee, so its net shows what's left
+(`donor_line_record_card`: `record_gateway_result`, then the fee added once, on the first approval, with a note on the
+gift). $0.15 unless changed under Settings > Messaging > Donor Phone Line (`donor_line_settings.pay_fee`, Super Admin;
+0 for none). Not added to charity card gifts (Sola, no `<Pay>`), web gifts, declines, or gifts recorded before this.
+
 ## Twilio console steps (Fundbase PCI account)
 
 1. **Voice > Settings > General**: PCI Mode is on (it can't be turned off).
@@ -157,6 +163,7 @@ agreed to (read out, pressed 1) is kept with each gift.
 
 Done through `20261222011000` (22cadc6, deployed 2026-12-17). Next: apply
 `20261222011100_phone_line_prefixes_ach.sql`, `20261222011300_phone_line_bank_sola.sql`,
-`20261222011500_phone_donation_transfer.sql` and `20261222011600_phone_line_quick.sql` (all additive), then
+`20261222011500_phone_donation_transfer.sql`, `20261222011600_phone_line_quick.sql`, `20261222011700_phone_campaign_as_ids.sql`,
+`20261222011800_phone_donation_source.sql` and `20261222011900_twilio_pay_fee.sql` (all additive), then
 redeploy `donate-line` (`--no-verify-jwt`) and `recurring-charges`, and deploy the site (Charity Card Prefixes
 settings). Test with the connector and Stripe in test mode, and Sola's sandbox, before going live.

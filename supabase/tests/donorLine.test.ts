@@ -616,4 +616,74 @@ describe('donor phone line', () => {
     await db.query(`insert into public.organizations (id, name, slug) values ($1, 'Sample Source Org', 'sample-source-org')`, [other]);
     expect((await db.query<{ name: string }>(`select name from public.sources where org_id = $1 and id = 'Phone'`, [other])).rows[0].name).toBe('Phone donation');
   });
+
+  // The Twilio <Pay> fee (Shulim, 2026-12-27): $0.15 (per organization) on a phone card gift, on top of the card fee.
+  const cardGift = async (amount = 36, result = '{"xResult":"A","xRefNum":"pi_SamplePay1"}') => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550199', '{}')`, [CALL, OIZER]);
+    const g = (await svc(db, `select public.donor_line_begin_quick($1, $2, '1001', $3, 'card', null) r`, [OIZER, CALL, amount])).r;
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, g.id]);
+    return { g, r: (await svc(db, `select public.donor_line_record_card($1, $2, $3) r`, [OIZER, g.id, result])).r };
+  };
+  const feeOf = async (id: string) => (await db.query<Record<string, any>>(`select fee, net_donation, amount, notes, status from public.donations where id = $1`, [id])).rows[0];
+
+  it('adds the Twilio Pay fee ($0.15) to a phone card gift, on top of the online card fee, once', async () => {
+    await creditCardFee();
+    const { g, r } = await cardGift(36);
+    const phone = await feeOf(r.donation_id);
+    const web = await feeOf((await pageGift(36)).donation_id);
+    expect(Number(web.fee)).toBeGreaterThan(0);
+    expect(Number(phone.fee)).toBeCloseTo(Number(web.fee) + 0.15, 2);
+    expect(phone.fee).toBe((Number(web.fee) + 0.15).toFixed(2));                     // exact to the cent
+    expect(phone.net_donation).toBe((36 - Number(phone.fee)).toFixed(2));
+    expect(phone.notes).toContain('Includes the $0.15 Twilio Pay fee');
+    expect(web.notes ?? '').not.toContain('Twilio');
+    // Recorded again (a resend): the fee isn't added twice.
+    await svc(db, `select public.donor_line_record_card($1, $2, '{"xResult":"A","xRefNum":"pi_SamplePay1"}')`, [OIZER, g.id]);
+    expect((await feeOf(r.donation_id)).fee).toBe(phone.fee);
+  });
+
+  it('adds nothing to a declined card, a phone charity card gift or a web gift, and only takes phone card gifts', async () => {
+    await creditCardFee();
+    const declined = (await cardGift(36, '{"xResult":"D","xError":"Declined","xRefNum":"pi_SamplePay2"}')).r;
+    expect(declined.status).toBe('declined');
+    expect(((await feeOf(declined.donation_id))?.notes ?? '')).not.toContain('Twilio');
+    // A charity card: Sola, no <Pay>, the plain record and the fund's own fee.
+    await db.query(`delete from public.donor_line_calls`);
+    await sql(db, `select public.save_payment_options(false, '{Pledger}', null)`);
+    await svc(db, `select public.donor_line_put($1, $2, '+17185550199', '{}')`, [CALL, OIZER]);
+    const daf = (await svc(db, `select public.donor_line_begin_quick($1, $2, '1001', 36, 'daf', 'Pledger') r`, [OIZER, CALL])).r;
+    await svc(db, `select * from public.claim_gateway_request($1, $2)`, [OIZER, daf.id]);
+    await expect(svc(db, `select public.donor_line_record_card($1, $2, '{"xResult":"A"}')`, [OIZER, daf.id])).rejects.toThrow(/Not a phone card gift/);
+    const dafGift = (await svc(db, `select public.record_gateway_result($1, $2, '{"xResult":"A","xRefNum":"SOLA-PAY-1"}') r`, [OIZER, daf.id])).r;
+    const d = await db.query<Record<string, any>>(`select fee, notes, source, payment_method, campaign_id, amount, donary_id, gateway_id from public.donations where id = $1`, [dafGift.donation_id]);
+    const row = d.rows[0];
+    expect(row.notes ?? '').not.toContain('Twilio');
+    const expected = (await svc(db, `select public.calculate_fee($1, $2, $3, $4, public.fee_processor($5, $6, $7)) f`,
+      [OIZER, row.campaign_id, row.payment_method, row.amount, row.source, row.donary_id, row.gateway_id])).f;
+    expect(Number(row.fee)).toBe(Number(expected ?? 0));
+    // A web gift can't be recorded through it.
+    const web = (await svc(db, `select public.begin_public_payment($1, '1001', 36, false, $2, '{}', '203.0.113.8', null, 'card', null, null) r`,
+      [OIZER, JSON.stringify({ first_name: 'Sample', last_name: 'Web', phone: '7185550145' })])).r;
+    await expect(svc(db, `select public.donor_line_record_card($1, $2, '{"xResult":"A"}')`, [OIZER, web.id])).rejects.toThrow(/Not a phone card gift/);
+  });
+
+  it('the Twilio Pay fee is the organization\'s own: shown to admins, changed by the Super Admin, 0 turns it off', async () => {
+    await creditCardFee();
+    expect((await rows<{ f: string }>(db, ADMIN, `select public.donor_line_pay_fee() f`))[0].f).toBe('0.15');
+    await sql(db, `select public.save_donor_line_pay_fee(0.25)`);
+    const web = await feeOf((await pageGift(40)).donation_id);
+    const a = await feeOf((await cardGift(40, '{"xResult":"A","xRefNum":"pi_SamplePay3"}')).r.donation_id);
+    expect(a.fee).toBe((Number(web.fee) + 0.25).toFixed(2));
+    await sql(db, `select public.save_donor_line_pay_fee(0)`);
+    await db.query(`delete from public.donor_line_calls`);
+    const b = await feeOf((await cardGift(40, '{"xResult":"A","xRefNum":"pi_SamplePay4"}')).r.donation_id);
+    expect(b.fee).toBe(web.fee);
+    expect(b.notes ?? '').not.toContain('Twilio');
+    await expect(sql(db, `select public.save_donor_line_pay_fee(9)`)).rejects.toThrow(/between \$0.00 and \$5.00/);
+    await db.query(`update public.org_members set role = 'admin' where user_id = $1`, [ADMIN]);
+    await expect(sql(db, `select public.save_donor_line_pay_fee(0.15)`)).rejects.toThrow(/Super Admin/);
+    expect((await rows<{ f: string | null }>(db, MANAGER_1, `select public.donor_line_pay_fee() f`))[0].f).toBeNull();
+    for (const user of [ADMIN, 'anon']) await expect(rows(db, user, `select public.donor_line_record_card($1, gen_random_uuid(), '{}')`, [OIZER])).rejects.toThrow(/permission denied/);
+  });
 });

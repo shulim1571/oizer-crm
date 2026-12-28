@@ -537,9 +537,10 @@ async function paid(c: Ctx, form: URLSearchParams): Promise<Reply> {
   }
   if (!answer) return unknown();
 
+  // Recorded like any gift, plus the organization's Twilio Pay fee on an approved card gift (donor_line_record_card).
   let r: Record<string, any>;
   try {
-    r = await deps.rpc('record_gateway_result', { p_org: o.org_id, p_id: g.id, p_result: answer });
+    r = await deps.rpc('donor_line_record_card', { p_org: o.org_id, p_id: g.id, p_result: answer });
   } catch {
     return c.end(bye(answer.xResult === 'A' ? `Thank you. Your gift went through. Your confirmation number is ${spell(answer.xRefNum ?? '')}. Goodbye.` : 'Please call the office to confirm your gift. Goodbye.'));
   }

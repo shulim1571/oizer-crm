@@ -44,7 +44,9 @@ function world(o: { orgs?: any[]; page?: any; stripe?: { status: number; body: a
       case 'claim_gateway_request': return [{ kind: 'sale', invoice: 'INV-2', amount: 50, api_key: 'sample_sola_key', campaign_label: 'Sample Wedding Fund - 1001' }];
       case 'donor_line_claim': return [{ kind: 'sale', invoice: 'INV-1', amount: 37.6, campaign_label: 'Sample Wedding Fund - 1001', recurring: false }];
       case 'org_stripe_key': return 'sk_test_SAMPLEsample0000';
-      case 'record_gateway_result': return o.record ? o.record(args) : { status: args.p_result.xResult === 'A' ? 'approved' : 'declined', amount: 37.6, masked_card: 'xxxxxxxxxxxx1111', ref_num: 'R123' };
+      // A phone card gift is recorded by donor_line_record_card (record_gateway_result plus the Twilio Pay fee).
+      case 'record_gateway_result':
+      case 'donor_line_record_card': return o.record ? o.record(args) : { status: args.p_result.xResult === 'A' ? 'approved' : 'declined', amount: 37.6, masked_card: 'xxxxxxxxxxxx1111', ref_num: 'R123' };
       case 'donor_line_receipt': if (o.receiptFails) throw new Error('boom'); return args.p_email;
       case 'donor_line_abandon': return null;
     }
@@ -130,7 +132,9 @@ describe('donor phone line', () => {
     expect(pi).toMatchObject({ amount: '3760', currency: 'usd', payment_method: 'pm_SampleCard1', confirm: 'true', 'allowed_payment_method_types[]': 'card' });
     expect(pi.customer).toBeUndefined();
     expect(pi.setup_future_usage).toBeUndefined();
-    expect(w.calls.find(c => c.name === 'record_gateway_result')!.args.p_result).not.toHaveProperty('xToken');
+    expect(w.calls.find(c => c.name === 'donor_line_record_card')!.args.p_result).not.toHaveProperty('xToken');
+    // The card through <Pay> is recorded with the Twilio Pay fee (donor_line_record_card), never the plain way.
+    expect(w.calls.some(c => c.name === 'record_gateway_result')).toBe(false);
   });
 
   it('after the gift, 2 or no answer thanks the caller and hangs up; the gift is already saved', async () => {
@@ -204,6 +208,9 @@ describe('donor phone line', () => {
     expect(w.calls.filter(c => c.name === 'donor_line_fund_put').map(c => Object.keys(c.args.p_part))).toEqual([['card'], ['exp'], ['cvv']]);
     expect(JSON.stringify(w.calls.filter(c => c.name === 'donor_line_put').map(c => c.args.p_state))).not.toContain('6599973975864259');
     expect(w.fetches.some(f => f.url.includes('stripe.com'))).toBe(false);
+    // A charity card isn't a Twilio <Pay> transaction: recorded the plain way, no Twilio Pay fee.
+    expect(w.calls.some(c => c.name === 'record_gateway_result')).toBe(true);
+    expect(w.calls.some(c => c.name === 'donor_line_record_card')).toBe(false);
   });
 
   it('turns away a payment card keyed in as a charity card, and asks which card when its prefix doesn\'t say', async () => {
@@ -266,11 +273,11 @@ describe('donor phone line', () => {
     const declined = world({ stripe: { status: 402, body: { error: { type: 'card_error', code: 'card_declined', message: 'Your card was declined.', payment_intent: { id: 'pi_Declined' } } } } });
     declined.state[CALL] = { org_id: ORG, state: { org: ORG, campaign: '1001', amount: 36, gateway: { id: 'gw-1', total: 36, kind: 'sale', token: 'pub-1' }, pay_tries: 1 } };
     expect((await step(declined, 'paid', { Result: 'success', PaymentToken: 'pm_SampleCard1' })).body).toContain('The card was declined');
-    expect(declined.calls.find(c => c.name === 'record_gateway_result')!.args.p_result).toEqual({ xResult: 'D', xError: 'Your card was declined.', xErrorCode: 'card_declined', xRefNum: 'pi_Declined' });
+    expect(declined.calls.find(c => c.name === 'donor_line_record_card')!.args.p_result).toEqual({ xResult: 'D', xError: 'Your card was declined.', xErrorCode: 'card_declined', xRefNum: 'pi_Declined' });
     const silent = world({ stripe: { status: 500, body: 'Server error' } });
     silent.state[CALL] = { org_id: ORG, state: { org: ORG, campaign: '1001', amount: 36, gateway: { id: 'gw-1', total: 36, kind: 'sale' }, pay_tries: 1 } };
     expect((await step(silent, 'paid', { Result: 'success', PaymentToken: 'pm_SampleCard1' })).body).toContain("Please don't give again yet");
-    expect(silent.calls.some(c => c.name === 'record_gateway_result')).toBe(false);
+    expect(silent.calls.some(c => c.name === 'donor_line_record_card' || c.name === 'record_gateway_result')).toBe(false);
   });
 
   it('speaks in one male voice everywhere, <Pay>\'s own prompts included', async () => {

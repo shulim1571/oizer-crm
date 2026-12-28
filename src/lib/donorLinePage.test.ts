@@ -25,4 +25,11 @@ describe('Donor Phone Line settings', () => {
   it('shows the webhook to paste into Twilio', () => {
     expect(page).toContain('export const DONOR_LINE_WEBHOOK = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/donate-line`;');
   });
+
+  it('shows and saves the Twilio Pay fee added to phone card gifts ($0.15 unless changed)', () => {
+    expect(page).toContain("supabase.rpc('donor_line_pay_fee')");
+    expect(page).toContain("supabase.rpc('save_donor_line_pay_fee', { p_fee: Number(v.payFee) })");
+    expect(page).toContain('Twilio Pay fee per card gift ($)');
+    expect(page).toContain("payFee: '0.15'");
+  });
 });

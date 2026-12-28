@@ -15,20 +15,22 @@ import { useQuery } from '../lib/useQuery';
  */
 export const DONOR_LINE_WEBHOOK = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/donate-line`;
 
-const EMPTY = { enabled: false, phone: '', code: '', max: '5000', sid: '', token: '', connector: '', stripe: '' };
+const EMPTY = { enabled: false, phone: '', code: '', max: '5000', sid: '', token: '', connector: '', stripe: '', payFee: '0.15' };
 
 export default function DonorLinePage() {
   const { isSuperAdmin, isAdmin } = useAuth();
   const status = useQuery(async () => ((await supabase.rpc('donor_line_status')).data ?? {}) as Row, []);
   const s = status.data as Row | null | undefined;
+  // The Twilio Pay fee added to each phone card gift's processing fee (Shulim, 2026-12-27): $0.15 unless changed.
+  const payFee = useQuery(async () => ((await supabase.rpc('donor_line_pay_fee')).data ?? null) as number | string | null, []);
   const [v, setV] = useState(EMPTY);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!s) return;
     setV({ ...EMPTY, enabled: !!s.enabled, phone: s.phone_number ?? '', code: s.org_code ?? '', max: String(s.max_amount ?? 5000),
-           connector: s.pay_connector ?? '' });
-  }, [s]);
+           connector: s.pay_connector ?? '', payFee: payFee.data != null ? Number(payFee.data).toFixed(2) : '0.15' });
+  }, [s, payFee.data]);
   const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement>) => setV(x => ({ ...x, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }));
 
   async function save(e: React.FormEvent) {
@@ -40,16 +42,18 @@ export default function DonorLinePage() {
       p_enabled: v.enabled, p_phone: v.phone || null, p_org_code: v.code || null, p_max_amount: Number(v.max) || 5000,
       p_twilio_sid: v.sid || null, p_twilio_token: v.token || null,
     }));
+    if (!error) ({ error } = await supabase.rpc('save_donor_line_pay_fee', { p_fee: Number(v.payFee) }));
     setBusy(false);
     setMsg(error ? { ok: false, text: error.message } : { ok: true, text: 'Saved.' });
     if (!error) setV(x => ({ ...x, sid: '', token: '', stripe: '' }));
     status.reload();
+    payFee.reload();
   }
 
   return (
     <section className="view">
       <div className="view-head">
-        <div className="view-title"><h1>Donor Phone Line</h1><span className="count">Donors give by phone: every question of the payment page, then the card through Twilio Pay</span></div>
+        <div className="view-title"><h1>Donor Phone Line</h1><span className="count">Donors give by phone: campaign, amount, then a card through Twilio Pay or a charity card</span></div>
       </div>
       {msg && <div className={msg.ok ? 'notice' : 'error'}>{msg.text}</div>}
 
@@ -78,6 +82,8 @@ export default function DonorLinePage() {
             <label className="field"><span>Number donors call</span><input value={v.phone} onChange={set('phone')} placeholder="+18456134801" inputMode="tel" /></label>
             <label className="field"><span>Organization code</span><input value={v.code} onChange={set('code')} placeholder="Only if organizations share the number" inputMode="numeric" /></label>
             <label className="field"><span>Largest gift by phone ($)</span><input value={v.max} onChange={set('max')} inputMode="decimal" /></label>
+            <label className="field"><span>Twilio Pay fee per card gift ($)</span><input value={v.payFee} onChange={set('payFee')} inputMode="decimal" />
+              <small className="muted">Added to each phone card gift's processing fee, on top of the card fee. Not charity cards or web gifts. 0 for none.</small></label>
           </div>
           <h3>Twilio account (the PCI one)</h3>
           <div className="fields two">
