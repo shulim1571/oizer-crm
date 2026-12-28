@@ -117,7 +117,7 @@ describe('phone line transfer to the donation line', () => {
   it('2 transfers the call to the organization\'s donation number, with the caller\'s own caller ID', async () => {
     db.donation = DONATE;
     const xml = await call({ Digits: '2' }, '?step=start&n=1');
-    expect(xml).toContain('<Say>Transferring you to our donation line.</Say><Dial callerId="+17185550101" answerOnBridge="true" timeout="30" action="voice?step=dialed">+18456134801</Dial>');
+    expect(xml).toContain('<Say voice="Polly.Matthew-Neural">Transferring you to our donation line.</Say><Dial callerId="+17185550101" answerOnBridge="true" timeout="30" action="voice?step=dialed">+18456134801</Dial>');
     // A hidden or odd caller number isn't passed on (Twilio then shows the number called).
     const anon = await call({ Digits: '2', From: 'anonymous' }, '?step=start&n=1');
     expect(anon).toContain('<Dial answerOnBridge="true"');
@@ -150,5 +150,19 @@ describe('phone line transfer to the donation line', () => {
     const form = new URLSearchParams({ To: '+18456134272', From: '+17185550101', CallSid: 'CA123', Digits: '2' });
     const res = await handler(new Request('http://localhost/voice?step=start&n=1', { method: 'POST', headers: { 'x-twilio-signature': 'forged' }, body: form.toString() }));
     expect(res.status).toBe(401);
+  });
+});
+
+// The phone system's male voice (Moshe Henig, 2026-12-28).
+describe('phone line voice', () => {
+  it('every <Say> on the balance line uses the male voice', async () => {
+    db.donation = '+18456134801';
+    const replies = [await call({}), await call({ Digits: '1002' }, '?step=campaign'), await call({ Digits: '2' }, '?step=start&n=1'),
+                     await call({ DialCallStatus: 'busy' }, '?step=dialed'), await call({ Digits: '9' }, '?step=start&n=3')];
+    for (const xml of replies) {
+      const says = xml.match(/<Say[^>]*>/g) ?? [];
+      expect(says.length).toBeGreaterThan(0);
+      for (const tag of says) expect(tag).toBe('<Say voice="Polly.Matthew-Neural">');
+    }
   });
 });

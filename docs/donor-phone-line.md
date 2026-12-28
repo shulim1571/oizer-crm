@@ -7,84 +7,47 @@ Not deployed, migration not applied: the Stripe account isn't connected in Twili
 
 ## How a call goes
 
+Streamlined 2026-12-28 (Moshe Henig's request, approved by Shulim): four steps before paying, one time, no other
+questions. Every `<Say>`, and `<Pay>`'s own prompts, use one male voice (`Polly.Matthew-Neural`).
+
 1. **Organization.** From the number called. If organizations share a number, the caller enters the organization's code.
-2. **Campaign** number (keypad), then its **team** if the page lists teams (a numbered list; 0 for the whole campaign).
+2. **Campaign** number (keypad). Teams aren't asked: the gift goes to the campaign itself.
 3. **Amount** in dollars (star for cents), or one of the page's amounts when the page takes no other amount. The page's
-   minimum and the line's largest phone gift apply.
-4. **Processing fee**, when the page offers it (1 yes, 2 no).
-5. **One time or recurring**: monthly, weekly, every three months, yearly; then how many payments, or until cancelled.
-   Recurring gifts start today.
-6. **Donor details**: first and last name (spoken), phone (the caller's number or keyed), email (spoken, optional),
-   street (spoken, optional), ZIP (keyed, required), each of the page's own questions (a dedication and the like:
-   spoken text, keyed number or date, 1/2 for a checkbox), and a message (spoken, optional). Each spoken answer is read
-   back to confirm; emails are spelled out.
-7. **Read-back** of the whole gift: 1 to go on to paying, 2 to start over.
-7a. **How to pay** (2026-12-27): only what the campaign's page takes is offered; with nothing but cards, straight to
-   the card.
-   - **1 Credit or debit card**: `<Pay>` to Stripe (steps 8–11).
-   - **2 Charity card** (when the page takes any): see 7b.
-   - **3 Bank account** (whenever the page takes bank payments, one time or recurring, no email needed): see 7d.
-   - **4 Not sure if it's a credit card or a charity card** (when the page takes charity cards and the organization has
-     prefixes for them): see 7c.
-7b. **Charity (DAF) card**: OJC, Pledger, Matbia or Donors Fund (only those the organization takes, Settings >
-   Payments). The caller keys in the card number. Its program comes from the organization's **charity card prefixes**
-   (longest match). A Visa, Mastercard, American Express or Discover number (4, 51–55, 2221–2720, 34/37, 6011, 644–649)
-   is turned away before Sola and not kept. Discover's 65 range is the exception, because charity cards sit in it
-   (Pledger 659997, Donors Fund 659999); a 65 number that isn't on the list is treated as unknown. An unknown number
-   (with more than one fund taken) gets the program menu: just Pledger or Donors Fund when it starts with their shared
-   6599, otherwise every fund taken. Then the expiry and CVV as that fund needs them (OJC and
-   Matbia: expiry; Pledger: expiry and CVV; Donors Fund: a 3-digit CVV, no expiry; `fundCards.ts`). The parts are held
-   encrypted between steps (`donor_line_fund_put`, never in the call's answers), taken once (`donor_line_fund_take`),
-   and sent straight to Sola as the web page sends them (`grant:Recommendation` with the organization's Sola key); the
-   answer is recorded by `record_gateway_result`. A refusal is read out with the web page's friendly fund message, and
-   the caller can try again or pay another way. Recurring works as on the web page: Sola's token is kept and the
-   recurring job bills it. Charity cards aren't payment cards under PCI, so they don't go through `<Pay>`.
-7c. **Not sure (option 4)**: the caller keys in **only the first four digits**. On a charity prefix, the caller keys in
-   the rest of that card's number (then expiry and CVV as 7b). When a longer prefix starts with those four (6599 is
-   both Pledger 659997 and Donors Fund 659999), two more digits are asked for; if the six match neither, the caller
-   is asked: a Pledger card, a Donors Fund card, or a credit or debit card. Never more than six digits before the
-   card is known to be a charity card (a card's first six digits aren't protected card data). Anything else goes to
-   `<Pay>` as a credit or debit card, and the digits keyed in aren't kept. The first digits of a charity card are held
-   encrypted like the rest of it.
-7d. **Bank account (option 3, ACH, to Sola; 2026-12-28)**: offered whenever the campaign's page takes bank payments
-   (Settings > Payments), for one-time and recurring gifts, with no email needed. The caller chooses checking or
-   savings, then the organization's ACH authorization wording (the web page's) is read out, with the amount and, for a
-   recurring gift, the schedule, and the caller presses 1 to agree (2 goes back to the payment menu). Then the
-   **routing number** (9 digits, checked with the ABA checksum) and the **account number** (4 to 17 digits) by keypad.
-   Both are held encrypted between steps in `donor_line_calls` (`donor_line_fund_put`, the charity card's holder;
-   never in the call's answers) and taken once (`donor_line_fund_take`). The gift is opened with the page's rules
-   (`donor_line_begin_bank`, through `begin_public_payment`), and the agreement is kept with it: the wording, the time,
-   the number called from, how it was given, the account type and its last four digits (never the numbers). The
-   account goes straight to Sola as the web page sends it, with the organization's Sola key: `check:sale` with the
-   amount, or `check:save` for a recurring gift that starts later (`xRouting`, `xAccount`, `xAccountType`, `xName`).
-   Sola's answer is recorded by `record_gateway_result` like a web bank gift (settles in 1–3 business days; returns
-   come through Sola's webhook). For a recurring gift Sola's token is kept and the recurring job bills it like a web
-   bank gift. A refusal is read out, and the caller can try again or pay another way.
-   (The Stripe `<Pay ach-debit>` and micro-deposit route of 2026-12-27 isn't used any more; its functions and the
-   `stripe_ach` column stay in place, and the hourly check finds nothing to do.)
-8. **Card.** The gift is opened with the page's own rules (`begin_public_payment`, through `donor_line_begin`), then
-   `<Pay chargeAmount="0" tokenType="payment-method">` takes the card on Twilio's PCI account and sends it to Stripe
-   through the organization's Stripe Pay Connector. Twilio hands back only a Stripe PaymentMethod id (`pm_...`).
-9. **Charge.** The `donate-line` function marks the attempt as sent (`donor_line_claim`, so it can't be sent twice)
-   and uses the organization's Stripe secret key:
-   - one-time gift: a PaymentIntent charges the card now;
-   - recurring, first payment today: a Stripe Customer is made, and a PaymentIntent charges the card and keeps it on
-     that customer for later (`setup_future_usage: off_session`);
-   - recurring starting later: a Customer and a SetupIntent keep the card; nothing is charged yet.
-   Every Stripe request has an idempotency key, so a retry never charges twice. A card that would need extra
-   verification counts as declined (nobody can verify on a phone call).
-10. **Recorded** by `record_gateway_result`, the same function as the web page: the donation, the donor, the kept card
-    and the recurring schedule. Stripe's answer is put in the fields it already reads: the PaymentIntent (or
-    SetupIntent) id as the reference, the card's brand, last four and expiry, and, for a recurring gift, the kept card
-    as `stripe:<customer id>:<payment method id>` (encrypted, like any saved card). The donation's `created_by` is
-    "Phone donation line". The caller hears the confirmation number and can ask for a receipt (the web page's
-    `request_receipt`). A declined card can be replaced (up to three cards a call).
-11. **Later payments.** The hourly `recurring-charges` job bills a kept Stripe card with an off-session PaymentIntent
-    (customer + payment method) using the organization's Stripe key. Its idempotency key is the schedule and the
-    payment's number, the same for every retry of that payment. Cards saved on the web page still go to Sola as before.
+   minimum and the line's largest phone gift apply. No processing-fee question; always one time.
+4. **How to pay**: 1 credit or debit card, 2 charity card (only when the page takes charity cards; otherwise straight to
+   the card). No bank account option and no "not sure" option.
+   - **Card**: the gift is opened (`donor_line_begin_quick`, with the page's rules), then `<Pay chargeAmount="0"
+     tokenType="payment-method">` takes the card on Twilio's PCI account and sends it to Stripe through the
+     organization's Stripe Pay Connector; Twilio hands back only a PaymentMethod id. `donate-line` marks the attempt as
+     sent (`donor_line_claim`) and charges it with the organization's Stripe key (a PaymentIntent, idempotency key from
+     the invoice). A card that would need extra verification counts as declined.
+   - **Charity card** (OJC, Pledger, Matbia or Donors Fund, those the organization takes): the caller keys in the card
+     number. Its program comes from the organization's **charity card prefixes** (longest match); a Visa, Mastercard,
+     American Express or Discover number (4, 51–55, 2221–2720, 34/37, 6011, 644–649) is turned away before Sola and not
+     kept (Discover's 65 range is the exception, because charity cards sit in it). An unknown number gets the program
+     menu (just Pledger or Donors Fund when it starts with their shared 6599). Then the expiry and CVV as that fund needs
+     them (`fundCards.ts`). The parts are held encrypted between steps (`donor_line_fund_put`, never in the call's
+     answers), taken once (`donor_line_fund_take`), and sent to Sola as the web page sends them (`grant:Recommendation`,
+     the organization's Sola key). A refusal is read out with the web page's friendly fund message.
+5. **The donor.** The caller's number (caller ID, `From`) is the donor's phone. `donor_line_begin_quick` matches it to
+   a donor on file (last ten digits) and makes that donor the gift's donor; otherwise the gift keeps the number and a
+   donor with just that phone (no name) is added when it's approved, and the gift reads "Phone donor". With no caller
+   ID, the gift has no donor until a receipt is asked for. A required question on the campaign page isn't asked by
+   phone; its answer reads "Not asked (phone)". The gift is recorded by `record_gateway_result`, like a web gift,
+   marked "Phone donation line".
+6. **Receipt (optional).** After "Thank you. Your gift of ... went through", the caller hears "Would you like a receipt
+   for this donation? Press 1 for yes, or press 2 for no." 2 or no answer: thanks and goodbye (the gift is already
+   saved). 1: first name, last name and email, each spoken and read back to confirm (emails spelled out). They go on the
+   gift (`donor_line_receipt`); on the donor they only fill blanks (a donor's details on file are never replaced); a
+   gift with no donor gets one, found or added by the email. Then the receipt is requested for the office
+   (`request_receipt`, on the Task Sheet), as from the web page's thank-you. If nothing is heard three times, or the
+   save fails, the caller is told the gift is saved and to call the office for the receipt.
 
 Card data never reaches FundBase: only Stripe's ids and the card's brand, last four and expiry. If Stripe's answer
 doesn't come back, nothing is recorded as declined: the attempt stays sent, and the office checks it in Stripe.
+
+(Before 2026-12-28 the line asked every question of the web page, read the gift back, and offered recurring gifts, bank
+accounts and a "not sure" option. Those steps are gone; their server functions stay in place, unused by calls.)
 
 ## From the campaign balance line
 
@@ -193,6 +156,7 @@ agreed to (read out, pressed 1) is kept with each gift.
 ## Deploying (when approved)
 
 Done through `20261222011000` (22cadc6, deployed 2026-12-17). Next: apply
-`20261222011100_phone_line_prefixes_ach.sql` and `20261222011300_phone_line_bank_sola.sql` (both additive), then
+`20261222011100_phone_line_prefixes_ach.sql`, `20261222011300_phone_line_bank_sola.sql`,
+`20261222011500_phone_donation_transfer.sql` and `20261222011600_phone_line_quick.sql` (all additive), then
 redeploy `donate-line` (`--no-verify-jwt`) and `recurring-charges`, and deploy the site (Charity Card Prefixes
 settings). Test with the connector and Stripe in test mode, and Sola's sandbox, before going live.

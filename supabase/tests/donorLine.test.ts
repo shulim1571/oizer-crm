@@ -443,4 +443,75 @@ describe('donor phone line', () => {
       await expect(rows(db, user, `select public.phone_donation_number($1, '+18456134272')`, [OIZER])).rejects.toThrow(/permission denied/);
     }
   });
+
+  // Streamlined line (Moshe Henig's request, approved by Shulim, 2026-12-28): campaign, amount, method; the caller's
+  // number is the donor's phone; a receipt afterwards, with the name and email said then.
+  const quick = async (caller: string | null, method = 'card', program: string | null = null) => {
+    await save(db);
+    await svc(db, `select public.donor_line_put($1, $2, $3, '{}')`, [CALL, OIZER, caller]);
+    return (await svc(db, `select public.donor_line_begin_quick($1, $2, '1001', 36, $3, $4) r`, [OIZER, CALL, method, program])).r;
+  };
+  const approve = async (id: string) => {
+    await svc(db, `select * from public.donor_line_claim($1, $2)`, [OIZER, id]);
+    return (await svc(db, `select public.record_gateway_result($1, $2, '{"xResult":"A","xRefNum":"pi_SampleQ1","xMaskedCardNumber":"xxxxxxxxxxxx1111","xCardType":"Visa"}') r`, [OIZER, id])).r;
+  };
+  const gift = async (id: string) => (await db.query<Record<string, any>>(`select name, email, donor_id, phone from public.donations where id = $1`, [id])).rows[0];
+
+  it('a quick gift from an unknown caller keeps their number: no name asked, a phone-only donor, named on the receipt', async () => {
+    const g = await quick('+17185550199');
+    expect(g).toMatchObject({ kind: 'sale', total: 36, donor_known: false });
+    const [t] = (await db.query<Record<string, any>>(`select requested_email, card_name, donor_id, donor_info, recurring_plan, method from public.gateway_transactions where id = $1`, [g.id])).rows;
+    expect(t).toEqual({ requested_email: 'Phone donation line', card_name: 'Phone donor', donor_id: null, donor_info: { phone: '7185550199', country: 'USA' }, recurring_plan: null, method: 'card' });
+    const r = await approve(g.id);
+    const d = await gift(r.donation_id);
+    expect(d.name).toBe('Phone donor');
+    const [donor] = (await db.query<Record<string, any>>(`select first_name, last_name, phone, email, display_name from public.donors where id = $1`, [d.donor_id])).rows;
+    expect(donor).toEqual({ first_name: null, last_name: null, phone: '7185550199', email: null, display_name: '(no name)' });
+    // The receipt: the name and email said after the gift go on it, fill the donor's blanks, and the receipt is requested.
+    expect((await svc(db, `select public.donor_line_receipt($1, $2, 'Sample', 'Caller', 'Sample.Caller@Example.org') e`, [OIZER, g.id])).e).toBe('sample.caller@example.org');
+    expect(await gift(r.donation_id)).toMatchObject({ name: 'Sample Caller', email: 'sample.caller@example.org', donor_id: d.donor_id });
+    expect((await db.query<Record<string, any>>(`select first_name, last_name, email from public.donors where id = $1`, [d.donor_id])).rows[0])
+      .toEqual({ first_name: 'Sample', last_name: 'Caller', email: 'sample.caller@example.org' });
+    const [task] = (await db.query<Record<string, any>>(`select task_type from public.task_items where task_key = $1`, [`receipt_requested:${r.donation_id}`])).rows;
+    expect(task.task_type).toBe('receipt_requested');
+  });
+
+  it('a caller already on file is the gift\'s donor, and a receipt never replaces their details', async () => {
+    await db.query(`insert into public.donors (org_id, id, first_name, last_name, phone, email) values ($1, 'dq1', 'Known', 'Donor', '(718) 555-0123', 'known@example.org')`, [OIZER]);
+    const g = await quick('+17185550123');
+    expect(g.donor_known).toBe(true);
+    const [t] = (await db.query<Record<string, any>>(`select card_name, donor_id, email from public.gateway_transactions where id = $1`, [g.id])).rows;
+    expect(t).toEqual({ card_name: 'Known Donor', donor_id: 'dq1', email: 'known@example.org' });
+    const r = await approve(g.id);
+    expect(await gift(r.donation_id)).toMatchObject({ name: 'Known Donor', donor_id: 'dq1' });
+    await svc(db, `select public.donor_line_receipt($1, $2, 'Other', 'Name', 'other@example.org')`, [OIZER, g.id]);
+    expect((await db.query<Record<string, any>>(`select first_name, last_name, email from public.donors where id = 'dq1'`)).rows[0])
+      .toEqual({ first_name: 'Known', last_name: 'Donor', email: 'known@example.org' });
+  });
+
+  it('a hidden caller ID: no donor until the receipt, then one found or added by the email', async () => {
+    const g = await quick(null);
+    const [t] = (await db.query<Record<string, any>>(`select donor_info, card_name from public.gateway_transactions where id = $1`, [g.id])).rows;
+    expect(t).toEqual({ donor_info: null, card_name: 'Phone donor' });
+    const r = await approve(g.id);
+    expect((await gift(r.donation_id)).donor_id).toBeNull();
+    await svc(db, `select public.donor_line_receipt($1, $2, 'Hidden', 'Caller', 'hidden@example.org')`, [OIZER, g.id]);
+    const d = await gift(r.donation_id);
+    expect(d.donor_id).toBeTruthy();
+    expect((await db.query<Record<string, any>>(`select first_name, email from public.donors where id = $1`, [d.donor_id])).rows[0]).toEqual({ first_name: 'Hidden', email: 'hidden@example.org' });
+  });
+
+  it('quick gifts keep the page\'s rules and only card or charity card; the receipt checks what it\'s given', async () => {
+    await expect(quick('+17185550199', 'ach')).rejects.toThrow(/Choose how to pay/);
+    await expect(quick('+17185550199', 'daf', 'Pledger')).rejects.toThrow(/doesn't take that fund/);
+    const g = await quick('+17185550199');
+    await expect(svc(db, `select public.donor_line_receipt($1, $2, 'Sample', 'Caller', 'sample@example.org')`, [OIZER, g.id])).rejects.toThrow(/Gift not found/);   // not approved yet
+    await approve(g.id);
+    await expect(svc(db, `select public.donor_line_receipt($1, $2, 'Sample', 'Caller', 'not-an-email')`, [OIZER, g.id])).rejects.toThrow(/Check the email address/);
+    await expect(svc(db, `select public.donor_line_receipt($1, $2, ' ', 'Caller', 'sample@example.org')`, [OIZER, g.id])).rejects.toThrow(/first and last name/);
+    for (const user of [ADMIN, 'anon']) {
+      await expect(rows(db, user, `select public.donor_line_begin_quick($1, $2, '1001', 36, 'card', null)`, [OIZER, CALL])).rejects.toThrow(/permission denied/);
+      await expect(rows(db, user, `select public.donor_line_receipt($1, $2, 'A', 'B', 'a@example.org')`, [OIZER, g.id])).rejects.toThrow(/permission denied/);
+    }
+  });
 });

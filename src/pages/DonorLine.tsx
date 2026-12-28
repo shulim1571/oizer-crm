@@ -57,21 +57,14 @@ export default function DonorLinePage() {
         <h2><Phone size={16} /> {s?.phone_number ?? 'No number yet'} {s?.enabled ? <Pill tone="green">On</Pill> : <Pill>Off</Pill>}
           {s?.stripe_mode === 'test' && <Pill tone="amber">Stripe test mode</Pill>}{s?.stripe_key_set === false && <Pill tone="amber">No Stripe key</Pill>}</h2>
         <p className="muted small">
-          A caller picks the campaign (and team), the amount, the fee, one time or recurring, and answers the page's questions: name,
-          phone, email, street, ZIP, the campaign's own questions and a message. Names, email, street and messages are spoken; numbers
-          are keyed in. Everything is read back before the card. The card is entered on Twilio's PCI account and goes straight to
-          Stripe through your Stripe Pay Connector; FundBase gets back only Stripe's ids and charges them with your Stripe key (a
-          recurring gift's card is kept at Stripe for the next payments). Card numbers never reach FundBase. The gift is recorded
-          like a web gift, marked "Phone donation line", and the donation's Void and Refund (all or part) go back to Stripe
-          from FundBase, with this Stripe key.
-        </p>
-        <p className="muted small">
-          How to pay, offered as the campaign's page takes them: 1 credit or debit card (Twilio Pay to Stripe); 2 charity card
-          (keyed in and sent to Sola as on the web page; the program is found from the prefixes below, and credit card numbers are
-          turned away); 3 bank account, one time or recurring, no email needed (the organization's ACH authorization is read
-          out and the caller presses 1 to agree, then keys in the account type, routing and account numbers, which go straight to
-          Sola as on the web page); 4 not sure (only the card's first digits are keyed in: a charity card goes on to Sola,
-          anything else to Twilio Pay).
+          A quick call (Moshe Henig, 2026-12-28): the campaign number, the amount, then 1 for a credit or debit card or 2 for a
+          charity card (when the page takes any), and the gift is taken, one time. The caller's number (caller ID) is the donor's
+          phone: a donor on file with that number is the gift's donor; otherwise the gift keeps the number. After it goes through,
+          the caller can ask for a receipt and say their name and email, which go on the gift. The card is entered on Twilio's
+          PCI account and goes straight to Stripe through your Stripe Pay Connector; FundBase gets back only Stripe's ids and
+          charges them with your Stripe key. Card numbers never reach FundBase. Charity cards are keyed in and sent to Sola as on
+          the web page (the program is found from the prefixes below; credit card numbers are turned away). The gift is recorded
+          like a web gift, marked "Phone donation line"; its Void and Refund go back to Stripe from FundBase.
         </p>
         <p className="small">Twilio voice webhook for the number (HTTP POST): <code>{DONOR_LINE_WEBHOOK}</code></p>
         {s?.updated_at && <p className="muted small">Last changed {dateTime(s.updated_at)} by {s.updated_by}.</p>}

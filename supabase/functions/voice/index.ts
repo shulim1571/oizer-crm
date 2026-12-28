@@ -45,7 +45,9 @@ async function twilioSigned(req: Request, publicUrl: string, form: URLSearchPara
 
 const esc = (t: string) => t.replace(/[<>&'"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' }[c]!));
 const twiml = (body: string) => new Response(`<?xml version="1.0" encoding="UTF-8"?><Response>${body}</Response>`, { headers: { 'Content-Type': 'text/xml' } });
-const say = (t: string) => `<Say>${esc(t)}</Say>`;
+// The phone system's voice (Moshe Henig, 2026-12-28): the same clear male voice as the donation line.
+const VOICE = 'Polly.Matthew-Neural';
+const say = (t: string) => `<Say voice="${VOICE}">${esc(t)}</Say>`;
 const money = (n: number) => `${n < 0 ? 'minus ' : ''}$${Math.abs(n).toFixed(2)}`;
 // Read digits one by one so "1001" isn't "one thousand and one".
 const spell = (id: string) => id.split('').join(' ');
