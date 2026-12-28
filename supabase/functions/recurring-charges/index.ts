@@ -6,7 +6,7 @@
 
 import { fundCvvOk, fundCvvProblem } from '../_shared/fundCards.ts';
 import { apiHeaders } from '../_shared/keys.ts';
-import { achStatus, chargeSaved } from '../_shared/stripePay.ts';
+import { achStatus, bankIntentResult, chargeSaved } from '../_shared/stripePay.ts';
 const url = Deno.env.get('SUPABASE_URL')!;
 const GATEWAY = 'https://x1.cardknox.com/gatewayjson';
 
@@ -107,6 +107,8 @@ async function charge(c: Due) {
       return 'pending';
     }
     const g = await rpc('record_gateway_result', { p_org: c.org_id, p_id: c.id, p_result: kept(result) });
+    // A bank account kept at Stripe (the page's instant bank login): the debit takes days, tracked until it settles.
+    if (g.status === 'approved' && result.xStatus === 'processing') await rpc('stripe_ach_track', { p_org: c.org_id, p_id: c.id }).catch(() => null);
     return g.status as string;
   }
   if (!c.card_token) {
@@ -132,14 +134,35 @@ async function charge(c: Due) {
   return g.status as string;
 }
 
-/** The phone line's bank gifts still open at Stripe: each one's state now, recorded when it moved. */
+/** Bank debits under way at Stripe (the payment page's instant bank login, and recurring payments on a bank account
+ *  kept there): each one's state now, recorded when it moved (settled, or returned by the bank). And instant bank
+ *  logins the page never came back to finish: read from Stripe and recorded, or closed after a day unfinished. */
 async function checkStripeAch(tally: Record<string, number>) {
-  const open = await rpc('stripe_ach_due', { p_limit: 50 }) as { org_id: string; id: string; ref_num: string; stripe_ach: string }[];
   const keys = new Map<string, string | null>();
+  const keyFor = async (org: string) => {
+    if (!keys.has(org)) keys.set(org, await rpc('org_stripe_key', { p_org: org }) as string | null);
+    return keys.get(org);
+  };
+  const unfinished = await rpc('stripe_bank_unfinished', { p_limit: 50 }) as { org_id: string; id: string; stripe_intent: string; created_at: string }[];
+  for (const g of unfinished) {
+    try {
+      const secret = await keyFor(g.org_id);
+      if (!secret) continue;
+      const done = await bankIntentResult(fetch, secret, g.stripe_intent);
+      const stale = Date.now() - new Date(g.created_at).getTime() > 24 * 3600 * 1000;
+      if (done.open && !stale) continue;
+      const result = done.open ? { xResult: 'E', xError: 'The bank login wasn\'t finished' } : done.result!;
+      const r = await rpc('record_stripe_bank', { p_org: g.org_id, p_id: g.id, p_result: kept(result), p_state: done.state ?? null, p_account_type: done.account_type ?? null });
+      tally[`bank_login_${r.status}`] = (tally[`bank_login_${r.status}`] ?? 0) + 1;
+    } catch (e) {
+      console.error('stripe bank finish', e instanceof Error ? e.name : 'error');
+      tally.bank_check_failed = (tally.bank_check_failed ?? 0) + 1;
+    }
+  }
+  const open = await rpc('stripe_ach_due', { p_limit: 50 }) as { org_id: string; id: string; ref_num: string; stripe_ach: string }[];
   for (const g of open) {
     try {
-      if (!keys.has(g.org_id)) keys.set(g.org_id, await rpc('org_stripe_key', { p_org: g.org_id }) as string | null);
-      const secret = keys.get(g.org_id);
+      const secret = await keyFor(g.org_id);
       if (!secret) continue;
       const st = await achStatus(fetch, secret, g.ref_num);
       if (!st || st.state === g.stripe_ach) continue;

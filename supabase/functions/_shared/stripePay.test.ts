@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { achStatus, chargeSaved, form, phoneAch, phoneGift, reverse } from './stripePay.ts';
+import { achStatus, bankIntent, bankIntentResult, chargeSaved, form, phoneAch, phoneGift, reverse } from './stripePay.ts';
 
 // Stripe for the donor phone line (Shulim, 2026-12-16). Sample data only: made-up keys and ids.
 const KEY = 'sk_test_SAMPLEsample0000';
@@ -212,5 +212,72 @@ describe('Stripe bank accounts (ACH) by phone', () => {
     expect(await at({ status: 'canceled', cancellation_reason: 'abandoned' })).toEqual({ state: 'failed', reason: 'Cancelled (abandoned)' });
     expect(await at({ error: { message: 'No such payment_intent' } }, 404)).toBeNull();
     expect(await achStatus(stripe2({}).f, KEY, 'not-a-pi')).toBeNull();
+  });
+});
+
+// Web payment page: instant bank login (Shulim, 2026-12-28). Sample data only.
+describe('instant bank login (Stripe Financial Connections)', () => {
+  const BANK_PM = { id: 'pm_SampleBank2', type: 'us_bank_account', us_bank_account: { last4: '6789', bank_name: 'STRIPE TEST BANK', account_type: 'savings' } };
+
+  it('a one-time gift: a us_bank_account PaymentIntent, instant verification, no customer; only the client secret comes back', async () => {
+    const s = stripe2({ 'POST payment_intents': { status: 200, body: { id: 'pi_W1', client_secret: 'pi_W1_secret_sample' } } });
+    const r = await bankIntent(s.f, KEY, { kind: 'sale', amount: 700, invoice: 'INV-W1', recurring: false, description: 'Donation' }, { name: 'Sample Donor', email: 'sample@example.org' });
+    expect(r).toEqual({ intent: 'pi_W1', client_secret: 'pi_W1_secret_sample' });
+    expect(s.sent.map(x => [x.path, x.key])).toEqual([['payment_intents', 'INV-W1-intent']]);
+    expect(s.sent[0].body).toMatchObject({ amount: '70000', currency: 'usd', 'payment_method_types[]': 'us_bank_account',
+      'payment_method_options[us_bank_account][financial_connections][permissions][]': 'payment_method',
+      'payment_method_options[us_bank_account][verification_method]': 'instant', 'metadata[invoice]': 'INV-W1' });
+    expect(s.sent[0].body.customer).toBeUndefined();
+    expect(s.sent[0].body.setup_future_usage).toBeUndefined();
+  });
+
+  it('a recurring gift: a customer, and the account kept for the next payments; one starting later: a SetupIntent only', async () => {
+    let s = stripe2({ 'POST customers': { status: 200, body: { id: 'cus_W2' } }, 'POST payment_intents': { status: 200, body: { id: 'pi_W2', client_secret: 'cs' } } });
+    await bankIntent(s.f, KEY, { kind: 'sale', amount: 700, invoice: 'INV-W2', recurring: true }, { name: 'Sample Donor', email: 'sample@example.org' });
+    expect(s.sent[1].body).toMatchObject({ customer: 'cus_W2', setup_future_usage: 'off_session' });
+    s = stripe2({ 'POST customers': { status: 200, body: { id: 'cus_W3' } }, 'POST setup_intents': { status: 200, body: { id: 'seti_W3', client_secret: 'cs3' } } });
+    expect(await bankIntent(s.f, KEY, { kind: 'save', amount: 700, invoice: 'INV-W3', recurring: true }, { name: 'Sample Donor' })).toEqual({ intent: 'seti_W3', client_secret: 'cs3' });
+    expect(s.sent.map(x => [x.path, x.key])).toEqual([['customers', 'INV-W3-customer'], ['setup_intents', 'INV-W3-setup']]);
+    expect(s.sent[1].body).toMatchObject({ customer: 'cus_W3', usage: 'off_session', 'payment_method_options[us_bank_account][verification_method]': 'instant' });
+    s = stripe2({ 'POST payment_intents': { status: 400, body: { error: { type: 'invalid_request_error', message: 'us_bank_account is not activated' } } } });
+    expect(await bankIntent(s.f, KEY, { kind: 'sale', amount: 700, invoice: 'I', recurring: false }, { name: 'S' })).toEqual({ error: { xResult: 'E', xError: 'us_bank_account is not activated' } });
+  });
+
+  it('reads the finished login from Stripe: a debit under way, already paid, an account kept, not finished, or refused', async () => {
+    const at = async (path: string, body: any, status = 200) => bankIntentResult(stripe2({ [`GET ${path}?expand[]=payment_method`]: { status, body } }).f, KEY, path.split('/')[1]);
+    expect(await at('payment_intents/pi_W1', { id: 'pi_W1', status: 'processing', amount: 70000, payment_method: BANK_PM }))
+      .toEqual({ state: 'processing', account_type: 'Savings', result: { xResult: 'A', xRefNum: 'pi_W1', xAuthAmount: '700.00', xMaskedAccountNumber: 'xxxxxxxx6789', xCardType: 'STRIPE TEST BANK' } });
+    expect(await at('payment_intents/pi_W2', { id: 'pi_W2', status: 'processing', amount: 70000, customer: 'cus_W2', setup_future_usage: 'off_session', payment_method: BANK_PM }))
+      .toMatchObject({ state: 'processing', result: { xToken: 'stripe:cus_W2:pm_SampleBank2' } });
+    expect((await at('payment_intents/pi_W4', { id: 'pi_W4', status: 'succeeded', amount: 70000, payment_method: BANK_PM })).state).toBe('succeeded');
+    expect(await at('setup_intents/seti_W3', { id: 'seti_W3', status: 'succeeded', customer: 'cus_W3', payment_method: BANK_PM }))
+      .toMatchObject({ state: 'saved', result: { xResult: 'A', xRefNum: 'seti_W3', xToken: 'stripe:cus_W3:pm_SampleBank2' } });
+    expect(await at('payment_intents/pi_W5', { id: 'pi_W5', status: 'requires_payment_method' })).toEqual({ open: true });
+    expect(await at('payment_intents/pi_W6', { id: 'pi_W6', status: 'requires_payment_method', last_payment_error: { message: 'The bank account is closed.', code: 'bank_account_closed' } }))
+      .toEqual({ result: { xResult: 'D', xRefNum: 'pi_W6', xError: 'The bank account is closed.', xErrorCode: 'bank_account_closed' } });
+    expect((await at('payment_intents/pi_W7', { id: 'pi_W7', status: 'canceled' })).result).toMatchObject({ xResult: 'E' });
+    expect((await bankIntentResult(stripe2({}).f, KEY, 'not-an-intent')).result).toMatchObject({ xResult: 'E' });
+  });
+
+  it('a recurring payment on a kept bank account is a debit under way, not a decline; either kept type may be charged', async () => {
+    const s = stripe2({ 'POST payment_intents': { status: 200, body: { id: 'pi_R1', status: 'processing', amount: 70000, payment_method: BANK_PM } } });
+    expect(await chargeSaved(s.f, KEY, 'stripe:cus_W2:pm_SampleBank2', { amount: 700, invoice: 'INV-R1' }, 'recurring-x-2'))
+      .toEqual({ xResult: 'A', xStatus: 'processing', xRefNum: 'pi_R1', xAuthAmount: '700.00', xMaskedAccountNumber: 'xxxxxxxx6789', xCardType: 'STRIPE TEST BANK' });
+    // Both kept types may be charged (the raw request lists card and us_bank_account).
+    let raw: URLSearchParams | null = null;
+    const f = (async (_u: string, init: any) => { raw = init.body; return new Response(JSON.stringify({ id: 'pi_R2', status: 'succeeded', amount: 100 }), { status: 200 }); }) as unknown as typeof fetch;
+    await chargeSaved(f, KEY, 'stripe:cus_W2:pm_SampleBank2', { amount: 1, invoice: 'INV-R2' }, 'k');
+    expect(raw!.getAll('payment_method_types[]')).toEqual(['card', 'us_bank_account']);
+  });
+});
+
+describe('payment page give function (source check)', () => {
+  const src = readFileSync(new URL('../give/index.ts', import.meta.url), 'utf8');
+  it('finishes from the intent stored at start, never one sent by the browser, and never holds a secret key', () => {
+    expect(src).toContain("rpc('stripe_bank_claim'");
+    expect(src).toContain('bankIntentResult(fetch, secret, c.stripe_intent)');
+    expect(src).not.toMatch(/b\.(intent|stripe_intent|client_secret)/);
+    expect(src).not.toMatch(/sk_(live|test)_|pk_(live|test)_/);
+    expect(src).toContain("rpc('begin_public_stripe_bank'");
   });
 });

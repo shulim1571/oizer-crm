@@ -6,6 +6,7 @@ import { ChevronRight, Lock, Users } from 'lucide-react';
 import { applyOrg, resolveOrg } from '../lib/org';
 import { sharpLogoUrl } from '../lib/sharpLogo';
 import { isRichText, plainText, sanitizeHtml } from '../lib/richText';
+import { instantBankOffered, loadStripeJs } from '../lib/stripeBank';
 import { supabase, type Row } from '../lib/supabase';
 import { CardFields } from './Payments';
 import {
@@ -64,6 +65,12 @@ const PAY_T: Record<Lang, Record<string, string>> = {
     debited: 'Your ACH payment will be debited within 1–3 business days.',
     no_repeat: 'Your gift went through, but it couldn\'t be set up to repeat. The office will be in touch.',
     test_other: 'Test mode: ACH account 999999999 with routing 021000021; OJC card 6900664467242419; Pledger card 6599973975864259; Donors Fund card 6599992999456587 (under $5).',
+    instant_bank: 'Instant bank login', recommended: 'Recommended',
+    instant_note: 'Log in to your bank securely through Stripe. It lowers processing fees, so more of your gift reaches the campaign.',
+    instant_next: 'After you press Donate, a secure Stripe window opens to log in to your bank.',
+    manual_bank: 'Or enter routing & account numbers', manual_note: 'If you prefer, or your bank isn\'t listed.',
+    instant_email: 'Please enter your email above for instant bank login, or enter routing & account numbers.',
+    instant_unfinished: 'The bank login wasn\'t finished. Please try again, or enter routing & account numbers.',
   },
   he: {
     pay_with: 'אמצעי תשלום', credit_card: 'כרטיס אשראי', bank: 'ACH', account_type: 'סוג חשבון', checking: 'עו״ש', savings: 'חיסכון',
@@ -75,6 +82,12 @@ const PAY_T: Record<Lang, Record<string, string>> = {
     daf_email: 'כתובת הדוא״ל שלכם ב-Donors Fund', pin: 'קוד PIN בן 4 ספרות', daf_bad: 'בדקו את מספר כרטיס {fund}.', exp_bad: 'הזינו תוקף בפורמט MM/YY.',
     cvv_bad: 'הזינו CVV.', email_pin_bad: 'הזינו את הדוא״ל ואת קוד ה-PIN של Donors Fund.',
     debited: 'חיוב ה-ACH יתבצע תוך 1–3 ימי עסקים.', no_repeat: 'התרומה התקבלה, אך לא ניתן היה להגדיר אותה כתרומה קבועה. המשרד ייצור קשר.',
+    instant_bank: 'התחברות מהירה לבנק', recommended: 'מומלץ',
+    instant_note: 'התחברו לבנק שלכם בצורה מאובטחת דרך Stripe. כך עמלות הסליקה נמוכות יותר, ויותר מהתרומה מגיע לקמפיין.',
+    instant_next: 'אחרי לחיצה על "לתרומה" ייפתח חלון מאובטח של Stripe להתחברות לבנק.',
+    manual_bank: 'או הזינו מספר ניתוב ומספר חשבון', manual_note: 'אם אתם מעדיפים, או שהבנק שלכם לא מופיע.',
+    instant_email: 'להתחברות מהירה לבנק נא להזין דוא״ל למעלה, או להזין מספר ניתוב ומספר חשבון.',
+    instant_unfinished: 'ההתחברות לבנק לא הושלמה. נסו שוב, או הזינו מספר ניתוב ומספר חשבון.',
   },
   yi: {
     pay_with: 'באצאל מיטל', credit_card: 'קרעדיט קארד', bank: 'ACH', account_type: 'סארט אקאונט', checking: 'טשעקינג', savings: 'סעיווינגס',
@@ -86,6 +99,12 @@ const PAY_T: Record<Lang, Record<string, string>> = {
     daf_card: '{fund} קארטל נומער', account_email: 'אקאונט אימעיל', daf_email: 'אייער Donors Fund אימעיל', pin: '4 ציפער PIN',
     daf_bad: 'קוקט איבער דעם {fund} קארטל נומער.', exp_bad: 'שרייבט די ביז-דאטום ווי MM/YY.', cvv_bad: 'שרייבט דעם CVV.',
     email_pin_bad: 'שרייבט אייער Donors Fund אימעיל און 4 ציפער PIN.',
+    instant_bank: 'גיך אריינלאגן אין באנק', recommended: 'רעקאמענדירט',
+    instant_note: 'לאגט אריין אין אייער באנק זיכער דורך Stripe. עס שניידט אראפ די פראצעסינג קאסטן, אז מער פון אייער נדבה קומט אן צום קאמפיין.',
+    instant_next: 'נאכן דריקן "נדבה געבן" עפנט זיך א זיכערער Stripe פענצטער צו אריינלאגן אין באנק.',
+    manual_bank: 'אדער שרייבט ראוטינג און אקאונט נומערן', manual_note: 'אויב איר ווילט אזוי, אדער אייער באנק איז נישט דא.',
+    instant_email: 'פארן גיך אריינלאגן אין באנק ביטע שרייבט אייער אימעיל אויבן, אדער שרייבט ראוטינג און אקאונט נומערן.',
+    instant_unfinished: 'דאס אריינלאגן אין באנק איז נישט פארענדיגט געווארן. פרובירט נאכאמאל, אדער שרייבט ראוטינג און אקאונט נומערן.',
     debited: 'אייער ACH באצאלונג וועט דורכגיין אין 1–3 ביזנעס טעג.', no_repeat: 'אייער נדבה איז דורך, אבער מען האט זי נישט געקענט איינשטעלן צו איבערחזר׳ן. דער אפיס וועט זיך פארבינדן.',
   },
 };
@@ -275,6 +294,8 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
   const [method, setMethod] = useState<Method>('card');
   const [program, setProgram] = useState<string | null>(null);
   const [bank, setBank] = useState<BankValue>(emptyBank());
+  // Bank gifts from $651 can use Stripe's instant bank login when the organization set it up (lib/stripeBank).
+  const [bankMode, setBankMode] = useState<'instant' | 'manual'>('instant');
   const [daf, setDaf] = useState<DafValue>(emptyDaf());
   const L = t as unknown as PayLabels;
   const [busy, setBusy] = useState(false);
@@ -290,6 +311,8 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
   const todayIso = new Date().toLocaleDateString('en-CA');
   const [rec, setRec] = useState({ on: false, frequency: 'monthly' as 'weekly' | 'monthly' | 'quarterly' | 'annually', start: todayIso, fixed: true, count: '12', textMe: false, agreed: false });
   const chosen = other ? Number(other) : amount;
+  const instantOk = method === 'ach' && instantBankOffered(data.payments, chosen);
+  const instant = instantOk && bankMode === 'instant';
   useEffect(() => {
     if (!p.cover_fee || !cover || !(chosen && chosen > 0)) return setCoverTotal(null);
     const timer = window.setTimeout(() => {
@@ -336,6 +359,47 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
     return null;
   }
 
+  /**
+   * Instant bank login (Stripe Financial Connections), from $651: give starts the gift and makes the Stripe intent
+   * (the page's rules and the robot check, as for any gift); Stripe's own window, opened with the organization's
+   * publishable key, links the account and confirms it; give then reads the result from Stripe and records the gift.
+   */
+  async function bankLogin(key: string) {
+    const recurring = rec.on ? { frequency: rec.frequency, start: rec.start, count, text_me: rec.textMe } : null;
+    const res = await fetch(GIVE_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ org: orgId, campaign: data.campaign.id, amount: chosen, cover_fee: cover && !!p.cover_fee, donor: d, custom,
+                             method: 'ach', stripe_bank: 'start', ach_agreed: bank.agreed, turnstile: human, client_key: key, recurring }),
+    }).catch(() => null);
+    const r = res ? await res.json().catch(() => null) as Row | null : null;
+    if (!r?.stripe_bank) {
+      if (!r?.pending) attemptKey.current = null;
+      return setError(r?.error ?? 'We couldn\'t reach the payment processor. Please try again.');
+    }
+    const { id, kind, client_secret: clientSecret, token } = r.stripe_bank as Row;
+    const later = kind === 'save';
+    const stripe = (await loadStripeJs() as (pk: string) => any)(data.payments.stripe_bank);
+    const params = { payment_method_type: 'us_bank_account', payment_method_data: { billing_details: { name: `${d.first_name} ${d.last_name}`.trim(), email: d.email.trim() } } };
+    const collected = later ? await stripe.collectBankAccountForSetup({ clientSecret, params }) : await stripe.collectBankAccountForPayment({ clientSecret, params });
+    // Not finished (the window was closed, or the bank isn't listed): a new attempt next time.
+    if (collected.error) { attemptKey.current = null; return setError(collected.error.message ?? t.instant_unfinished); }
+    const intent = later ? collected.setupIntent : collected.paymentIntent;
+    if (intent?.status === 'requires_payment_method') { attemptKey.current = null; return setError(t.instant_unfinished); }
+    if (intent?.status === 'requires_confirmation') {
+      const confirmed = later ? await stripe.confirmUsBankAccountSetup(clientSecret) : await stripe.confirmUsBankAccountPayment(clientSecret);
+      if (confirmed.error) { attemptKey.current = null; return setError(confirmed.error.message ?? t.instant_unfinished); }
+    }
+    const fin = await fetch(GIVE_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ org: orgId, campaign: data.campaign.id, stripe_bank: 'finish', id, token }),
+    }).catch(() => null);
+    let f = fin ? await fin.json().catch(() => null) as Row | null : null;
+    if (!f) f = await outcome(key);
+    if (f?.approved) { attemptKey.current = null; return onDone(f); }
+    if (f && !f.pending) attemptKey.current = null;
+    setError(f?.error ?? 'Your gift is still being processed. Please don\'t pay again: the office will confirm whether it went through.');
+  }
+
   async function submit(confirmed = false) {
     setError(null);
     if (!(chosen && chosen > 0)) return setError(t.choose);
@@ -345,13 +409,16 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
     if (rec.on && rec.fixed && !(count && count >= 2)) return setError(t.payments);
     if (!confirmed && chosen > Number(p.confirm_over ?? 5000)) return setConfirming(true);
     setConfirming(false);
-    const problem = method === 'ach' ? bankProblem(bank, L) : method === 'daf' ? dafProblem(program ?? '', daf, L) : expDigits.length !== 4 ? L.exp_bad : null;
+    const problem = method === 'ach'
+      ? (instant ? (!bank.agreed ? L.ach_agree_needed : !d.email.trim() ? t.instant_email : null) : bankProblem(bank, L))
+      : method === 'daf' ? dafProblem(program ?? '', daf, L) : expDigits.length !== 4 ? L.exp_bad : null;
     if (problem) return setError(problem);
     if (TURNSTILE_KEY && !human) return setError(t.robot);
     setBusy(true);
     attemptKey.current ??= newKey();
     const key = attemptKey.current;
     try {
+      if (instant) return await bankLogin(key);
       const pay = method === 'ach' ? { ...bankBody(bank), ach_agreed: bank.agreed }
         : method === 'daf' ? dafBody(program!, daf)
         : await tokens.current!().then(card => ({ method: 'card', card_sut: card.card, cvv_sut: card.cvv, exp: expDigits }));
@@ -488,7 +555,22 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
           <CardFields ifieldsKey={data.payments.ifields_key} onTokens={setTokens} exp={exp} onExp={setExp} tall labels={{ card: t.card, cvv: t.cvv, exp: t.exp, loading: t.loading }} />
         </>
       )}
-      {method === 'ach' && <BankFields value={bank} onChange={setBank} L={L} authorization={data.payments.ach_authorization} orgName={data.org.name} />}
+      {instantOk && (
+        <div className="bank-choice" role="radiogroup" aria-label={L.bank}>
+          <label className={`bank-option ${bankMode === 'instant' ? 'on' : ''}`}>
+            <input type="radio" name="bank-mode" checked={bankMode === 'instant'} onChange={() => setBankMode('instant')} />
+            <span><span className="bank-option-title" dir="auto">{t.instant_bank} <span className="bank-option-tag">{t.recommended}</span></span>
+              <span className="bank-option-note" dir="auto">{t.instant_note}</span></span>
+          </label>
+          <label className={`bank-option ${bankMode === 'manual' ? 'on' : ''}`}>
+            <input type="radio" name="bank-mode" checked={bankMode === 'manual'} onChange={() => setBankMode('manual')} />
+            <span><span className="bank-option-title" dir="auto">{t.manual_bank}</span>
+              <span className="bank-option-note" dir="auto">{t.manual_note}</span></span>
+          </label>
+        </div>
+      )}
+      {instant && <p className="give-safe" dir="auto"><Lock size={16} aria-hidden="true" /> {t.instant_next}</p>}
+      {method === 'ach' && <BankFields value={bank} onChange={setBank} L={L} authorization={data.payments.ach_authorization} orgName={data.org.name} numbers={!instant} />}
       {method === 'daf' && program && <DafFields program={program} value={daf} onChange={setDaf} L={L} />}
 
       {TURNSTILE_KEY && <div ref={turnstileBox} className="give-turnstile" />}

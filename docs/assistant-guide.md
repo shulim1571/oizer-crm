@@ -138,7 +138,11 @@ as payouts. Each campaign has a balance: what it raised, less fees, payouts and 
 - **Users & Access**: menu tabs **Users** and **Activity Log** (who did what, and when). On Users: Users, Permissions
   (Super Admin), Guests and Admin emails; set each person's role there (people create their own login first). **Notifications**: what each person gets by email or text.
 - **Organization > API Keys**: bot check (Turnstile) keys, email and text keys, and the AI help assistant settings.
-- **Payments**: Card Processing (Sola keys), Methods & Fees, Payout Methods, Bank Accounts.
+- **Payments**: Card Processing (Sola keys), Methods & Fees, Payout Methods, Bank Accounts. Card Processing also has
+  **Stripe** (Super Admin): the Stripe secret key and publishable key. With both, and bank payments turned on, bank
+  gifts of $651 or more on the payment page offer **Instant bank login** (the donor logs in to their bank through
+  Stripe; lower fees), with typing routing and account numbers through Sola as the other choice; smaller bank gifts
+  always use Sola.
 - **Campaign Templates** and **Data Import** are under Settings too.
 
 ## Account security and two-step verification

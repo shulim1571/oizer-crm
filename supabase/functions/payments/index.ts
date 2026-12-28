@@ -198,7 +198,10 @@ Deno.serve(async req => {
       return reply({ error: 'No answer from Stripe. Check the payment in Stripe before trying again.', pending: true, id });
     }
     try {
-      return reply({ transaction: await rpc('record_gateway_result', { p_org: b.org, p_id: id, p_result: kept(result) }, null) });
+      const g = await rpc('record_gateway_result', { p_org: b.org, p_id: id, p_result: kept(result) }, null);
+      // A bank account kept at Stripe: the debit takes days, tracked by the hourly job until it settles.
+      if (g?.status === 'approved' && result.xStatus === 'processing') await rpc('stripe_ach_track', { p_org: b.org, p_id: id }, null).catch(() => null);
+      return reply({ transaction: g });
     } catch (e) {
       return reply({ error: `Stripe answered ${result.xResult} (ref ${result.xRefNum ?? '?'}), but saving it failed: ${e instanceof Error ? e.message : e}`, id });
     }

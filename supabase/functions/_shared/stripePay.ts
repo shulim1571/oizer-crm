@@ -54,6 +54,12 @@ function card(pm: any): Result {
     ...(c.exp_month && c.exp_year ? { xExp: `${String(c.exp_month).padStart(2, '0')}${String(c.exp_year).slice(-2)}` } : {}),
   };
 }
+/** A bank account's bank name and last four, in Sola's field names. */
+function bankAccount(pm: any): Result {
+  const b = pm?.us_bank_account;
+  if (!b) return {};
+  return { ...(b.last4 ? { xMaskedAccountNumber: `xxxxxxxx${b.last4}` } : {}), ...(b.bank_name ? { xCardType: String(b.bank_name) } : {}) };
+}
 /** A refusal (a decline, or a request Stripe wouldn't take) in Sola's field names. */
 function refused(status: number, body: any): Result {
   const e = body?.error ?? {};
@@ -67,6 +73,11 @@ function refused(status: number, body: any): Result {
 function intent(pi: any, token?: string): Result {
   if (pi?.status === 'succeeded') {
     return { xResult: 'A', xRefNum: String(pi.id), xAuthAmount: (Number(pi.amount_received ?? pi.amount) / 100).toFixed(2), ...card(pi.payment_method), ...(token ? { xToken: token } : {}) };
+  }
+  // A bank debit (a bank account kept at Stripe) is "processing" for days: it's under way, not declined. xStatus
+  // "processing" tells the caller to track it until it settles (stripe_ach_track).
+  if (pi?.status === 'processing' && pi.payment_method?.type === 'us_bank_account') {
+    return { xResult: 'A', xStatus: 'processing', xRefNum: String(pi.id), xAuthAmount: (Number(pi.amount) / 100).toFixed(2), ...bankAccount(pi.payment_method), ...(token ? { xToken: token } : {}) };
   }
   return { xResult: 'D', xRefNum: String(pi?.id ?? ''), xError: String(pi?.last_payment_error?.message ?? (pi?.status === 'requires_action' ? 'The card needs extra verification. Please use another card.' : 'The card was declined')),
            ...(pi?.last_payment_error?.code ? { xErrorCode: String(pi.last_payment_error.code) } : {}), ...card(pi?.payment_method) };
@@ -108,8 +119,9 @@ export async function phoneGift(f: Fetch, secret: string, pm: string, g: Gift, d
 export async function chargeSaved(f: Fetch, secret: string, token: string, g: Omit<Gift, 'kind' | 'recurring'>, key: string): Promise<Result> {
   const m = STRIPE_TOKEN.exec(token);
   if (!m) return { xResult: 'E', xError: 'The saved card is no longer on file' };
+  // A kept card or a kept bank account (the web page's instant bank login): either type may be charged.
   const p = await call(f, secret, 'payment_intents', {
-    amount: cents(g.amount), currency: 'usd', customer: m[1], payment_method: m[2], off_session: true, confirm: true,
+    amount: cents(g.amount), currency: 'usd', customer: m[1], payment_method: m[2], payment_method_types: ['card', 'us_bank_account'], off_session: true, confirm: true,
     description: g.description, metadata: { invoice: g.invoice, source: 'FundBase recurring' }, expand: ['payment_method'],
   }, `${key}-charge`);
   if (!p.ok) return refused(p.status, p.body);
@@ -215,4 +227,66 @@ export async function achStatus(f: Fetch, secret: string, ref: string): Promise<
       return { state: 'failed', reason: String(pi.last_payment_error?.message ?? (pi.cancellation_reason ? `Cancelled (${pi.cancellation_reason})` : 'The bank account wasn\'t confirmed')) };
     default: return null;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Web payment page: instant bank login (Stripe Financial Connections), from $651 (Shulim, 2026-12-28)
+// ---------------------------------------------------------------------------
+/** Bank accounts only, linked by logging in to the bank (Financial Connections), verified instantly. */
+const BANK_OPTIONS = { us_bank_account: { financial_connections: { permissions: ['payment_method'] }, verification_method: 'instant' } };
+
+/**
+ * The intent the page's bank login confirms: a PaymentIntent for a gift charged now (kept on a customer for a
+ * recurring gift), or a SetupIntent for a recurring gift that starts later. Only its client secret goes to the page.
+ * Idempotency keys come from the invoice.
+ */
+export async function bankIntent(f: Fetch, secret: string, g: { kind: 'sale' | 'save'; amount: number; invoice: string; description?: string | null; recurring: boolean },
+                                 d: { name: string; email?: string | null; phone?: string | null }): Promise<{ intent: string; client_secret: string } | { error: Result }> {
+  const metadata = { invoice: g.invoice, source: 'FundBase payment page' };
+  let customer: string | undefined;
+  if (g.recurring || g.kind === 'save') {
+    const c = await call(f, secret, 'customers', { name: d.name, email: d.email, phone: d.phone, metadata }, `${g.invoice}-customer`);
+    if (!c.ok) return { error: refused(c.status, c.body) };
+    customer = String(c.body.id);
+  }
+  const r = g.kind === 'save'
+    ? await call(f, secret, 'setup_intents', { customer, usage: 'off_session', payment_method_types: ['us_bank_account'], payment_method_options: BANK_OPTIONS, metadata }, `${g.invoice}-setup`)
+    : await call(f, secret, 'payment_intents', {
+        amount: cents(g.amount), currency: 'usd', customer, payment_method_types: ['us_bank_account'], payment_method_options: BANK_OPTIONS,
+        ...(customer ? { setup_future_usage: 'off_session' } : {}), description: g.description, metadata,
+      }, `${g.invoice}-intent`);
+  if (!r.ok) return { error: refused(r.status, r.body) };
+  return { intent: String(r.body.id), client_secret: String(r.body.client_secret) };
+}
+
+export type BankState = 'processing' | 'succeeded' | 'saved';
+/**
+ * Where the page's bank login left the intent (read from Stripe, never taken from the browser):
+ *  - { state, result } finished: the debit is under way (processing), already paid (succeeded), or the account is
+ *    kept for a recurring gift that starts later (saved); result is in Sola's field names, with the kept account as
+ *    "stripe:<customer>:<payment method>" when it's for a recurring gift
+ *  - { open: true }    the donor hasn't finished the bank login
+ *  - { result }        refused or cancelled
+ */
+export async function bankIntentResult(f: Fetch, secret: string, id: string): Promise<{ state?: BankState; open?: true; result?: Result; account_type?: string }> {
+  const setup = id.startsWith('seti_');
+  if (!/^(pi|seti)_[A-Za-z0-9]+$/.test(id)) return { result: { xResult: 'E', xError: 'No bank payment to finish' } };
+  const r = await read(f, secret, `${setup ? 'setup_intents' : 'payment_intents'}/${id}?expand[]=payment_method`);
+  if (!r.ok) return { result: refused(r.status, r.body) };
+  const x = r.body;
+  const pm = x.payment_method;
+  const type = pm?.us_bank_account?.account_type;
+  const account_type = type === 'savings' ? 'Savings' : type === 'checking' ? 'Checking' : undefined;
+  const token = x.customer && pm?.id && (setup || x.setup_future_usage) ? `stripe:${x.customer}:${pm.id}` : undefined;
+  const base: Result = { xResult: 'A', xRefNum: String(x.id), ...bankAccount(pm), ...(token ? { xToken: token } : {}) };
+  if (setup && x.status === 'succeeded') return { state: 'saved', result: base, account_type };
+  if (!setup && (x.status === 'processing' || x.status === 'succeeded')) {
+    return { state: x.status, result: { ...base, xAuthAmount: (Number(x.amount) / 100).toFixed(2) }, account_type };
+  }
+  if (x.status === 'canceled') return { result: { xResult: 'E', xRefNum: String(x.id), xError: 'The bank payment was cancelled' } };
+  if (x.last_payment_error || x.last_setup_error) {
+    const e = x.last_payment_error ?? x.last_setup_error;
+    return { result: { xResult: 'D', xRefNum: String(x.id), xError: String(e.message ?? 'The bank account couldn\'t be used'), ...(e.code ? { xErrorCode: String(e.code) } : {}) } };
+  }
+  return { open: true };
 }

@@ -74,15 +74,17 @@ export function MethodTabs({ value, program, ach, daf, onChange, L }: {
   );
 }
 
-export function BankFields({ value, onChange, L, authorization, orgName, needAgreement = true }: {
-  value: BankValue; onChange: (v: BankValue) => void; L: PayLabels; authorization?: string | null; orgName?: string; needAgreement?: boolean;
+/** A bank account: type, name and numbers (Sola), and the organization's ACH authorization. With numbers false (the
+ *  payment page's instant bank login through Stripe), only the authorization and its agreement. */
+export function BankFields({ value, onChange, L, authorization, orgName, needAgreement = true, numbers = true }: {
+  value: BankValue; onChange: (v: BankValue) => void; L: PayLabels; authorization?: string | null; orgName?: string; needAgreement?: boolean; numbers?: boolean;
 }) {
   const set = <K extends keyof BankValue>(k: K) => (e: { target: { value: string } }) => onChange({ ...value, [k]: e.target.value } as BankValue);
   const num = (k: 'routing' | 'routing2' | 'account' | 'account2', max: number) => (e: { target: { value: string } }) => onChange({ ...value, [k]: digits(e.target.value).slice(0, max) });
   const download = useMemo(() => (authorization ? URL.createObjectURL(new Blob([`${L.ach_auth}\n${orgName ?? ''}\n\n${authorization}\n`], { type: 'text/plain' })) : null), [authorization, orgName, L.ach_auth]);
   return (
     <div className="bank-fields">
-      <div className="give-grid">
+      {numbers && <div className="give-grid">
         <label className="field"><span dir="auto">{L.account_type} *</span>
           <select value={value.account_type} onChange={set('account_type')}>
             <option value="">{L.choose_one}</option><option value="Checking">{L.checking}</option><option value="Savings">{L.savings}</option>
@@ -94,7 +96,7 @@ export function BankFields({ value, onChange, L, authorization, orgName, needAgr
         <label className="field"><span dir="auto">{L.account} *</span><input dir="ltr" inputMode="numeric" autoComplete="off" value={value.account} onChange={num('account', 17)} /></label>
         <label className="field"><span dir="auto">{L.account2} *</span><input dir="ltr" inputMode="numeric" autoComplete="off" value={value.account2} onChange={num('account2', 17)}
           onPaste={e => e.preventDefault()} /></label>
-      </div>
+      </div>}
       {authorization && (
         <div className="ach-auth">
           <div className="ach-auth-head"><b dir="auto">{L.ach_auth}</b>{download && <a href={download} download="ach-authorization.txt">{L.download}</a>}</div>

@@ -7,6 +7,7 @@
 import { fundCardMessage, fundCvvOk, fundCvvProblem } from '../_shared/fundCards.ts';
 import { botCheckDecision, donorProblem, gateCheck } from '../_shared/giveGuard.ts';
 import { apiHeaders } from '../_shared/keys.ts';
+import { bankIntent, bankIntentResult } from '../_shared/stripePay.ts';
 
 const url = Deno.env.get('SUPABASE_URL')!;
 const platformTurnstileSecret = Deno.env.get('TURNSTILE_SECRET_KEY') ?? null;
@@ -121,6 +122,78 @@ const KEEP = ['xResult', 'xStatus', 'xError', 'xErrorCode', 'xRefNum', 'xAuthCod
   'xAvsResult', 'xCvvResult', 'xBatch', 'xAuthAmount', 'xToken'];
 const kept = (result: Record<string, string>) => Object.fromEntries(KEEP.filter(k => result[k] !== undefined).map(k => [k, result[k]]));
 
+// ---------------------------------------------------------------------------
+// Instant bank login (Stripe Financial Connections), from $651 when the organization has Stripe set up (Shulim,
+// 2026-12-28). "start" opens the gift with the page's rules and makes the Stripe intent with the organization's secret
+// key; the page's Stripe.js runs the bank login with the publishable key; "finish" reads the intent back from Stripe
+// (the id stored at start, never one from the browser) and records it like any bank gift.
+// ---------------------------------------------------------------------------
+const bankReply = (g: Record<string, any>, kind: string, recurring: boolean, start: string | null, token: string | null) => {
+  const later = kind === 'save';
+  const last4 = String(g.masked_card ?? '').slice(-4);
+  return {
+    approved: true, method: 'ach', scheduled: later, recurring, recurring_set: !recurring || !!g.recurring_id, start,
+    amount: later ? 0 : Number(g.amount), per: Number(g.amount), ref: g.ref_num, card: `${g.card_type ?? 'Bank'} ••${last4}`, token: later ? null : token,
+  };
+};
+
+async function startBank(b: Record<string, any>, ip: string | null, key: string | null) {
+  let start: { id: string; token: string; total: number; kind: 'sale' | 'save'; invoice: string };
+  try {
+    start = await rpc('begin_public_stripe_bank', {
+      p_org: b.org, p_campaign: b.campaign, p_amount: Number(b.amount), p_cover_fee: !!b.cover_fee, p_donor: b.donor ?? {},
+      p_custom: b.custom ?? {}, p_ip: ip, p_recurring: b.recurring ?? null, p_agreed: !!b.ach_agreed,
+    });
+  } catch (e) {
+    return reply({ error: e instanceof Error ? e.message : String(e) });
+  }
+  if (key) await rpc('tag_payment_attempt', { p_org: b.org, p_id: start.id, p_key: key }).catch(() => null);
+  const d = b.donor ?? {};
+  let made: Awaited<ReturnType<typeof bankIntent>>;
+  try {
+    const secret = await rpc('org_stripe_key', { p_org: b.org }) as string | null;
+    if (!secret) throw new Error('no key');
+    const label = await rpc('public_give_page', { p_org: b.org, p_campaign: b.campaign }).then(p => p?.campaign?.name ?? null).catch(() => null);
+    made = await bankIntent(fetch, secret, { kind: start.kind, amount: Number(start.total), invoice: start.invoice, description: label ? `Donation: ${label}` : 'Donation', recurring: !!b.recurring },
+                            { name: `${d.first_name ?? ''} ${d.last_name ?? ''}`.trim(), email: d.email || null, phone: d.phone || null });
+  } catch {
+    await rpc('record_gateway_result', { p_org: b.org, p_id: start.id, p_result: { xResult: 'E', xError: 'Stripe couldn\'t start the bank login' } }).catch(() => null);
+    return reply({ error: 'Instant bank login isn\'t available right now. Please enter your routing and account numbers instead.' });
+  }
+  if ('error' in made) {
+    await rpc('record_gateway_result', { p_org: b.org, p_id: start.id, p_result: kept(made.error) }).catch(() => null);
+    return reply({ error: 'Instant bank login isn\'t available right now. Please enter your routing and account numbers instead.' });
+  }
+  await rpc('stripe_bank_intent', { p_org: b.org, p_id: start.id, p_intent: made.intent });
+  return reply({ stripe_bank: { id: start.id, kind: start.kind, client_secret: made.client_secret, token: start.token } });
+}
+
+async function finishBank(b: Record<string, any>) {
+  if (typeof b.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(b.id)) return reply({ error: 'Something went wrong. Please try again.' });
+  let c: { kind: 'sale' | 'save'; invoice: string; amount: number; stripe_intent: string; recurring: boolean; status: string };
+  try {
+    [c] = await rpc('stripe_bank_claim', { p_org: b.org, p_id: b.id });
+  } catch {
+    return reply({ error: 'Something went wrong. Please try again.' });
+  }
+  let done: Awaited<ReturnType<typeof bankIntentResult>>;
+  try {
+    const secret = await rpc('org_stripe_key', { p_org: b.org }) as string | null;
+    if (!secret) throw new Error('no key');
+    done = await bankIntentResult(fetch, secret, c.stripe_intent);
+  } catch {
+    return reply({ pending: true, error: 'We didn\'t hear back from the bank payment processor. Please don\'t pay again yet: the office will confirm whether your gift went through.' });
+  }
+  if (done.open) return reply({ error: 'The bank login wasn\'t finished. Please try again, or enter your routing and account numbers instead.' });
+  try {
+    const g = await rpc('record_stripe_bank', { p_org: b.org, p_id: b.id, p_result: kept(done.result!), p_state: done.state ?? null, p_account_type: done.account_type ?? null });
+    if (g.status !== 'approved') return reply({ declined: true, error: done.result?.xError || 'The bank account wasn\'t accepted. Please try again or enter your routing and account numbers.' });
+    return reply(bankReply(g, c.kind, c.recurring, g.recurring_plan?.start ?? null, typeof b.token === 'string' ? b.token : null));
+  } catch {
+    return reply({ pending: true, error: 'Your gift is still being processed. Please don\'t pay again: the office will confirm whether it went through.' });
+  }
+}
+
 Deno.serve(async req => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
   if (req.method !== 'POST') return reply({ error: 'Method not allowed' });
@@ -131,6 +204,8 @@ Deno.serve(async req => {
   try { b = await req.json(); } catch { return reply({ error: 'Something went wrong. Please try again.' }); }
   b.method ??= 'card';
   if (!b.org || !b.campaign) return reply({ error: 'Something went wrong. Please try again.' });
+  // The second half of an instant bank login: only records what Stripe says about the intent made at start.
+  if (b.stripe_bank === 'finish') return finishBank(b);
 
   // The page's one-time key for this gift, kept across retries (Moshe Henig, 2026-11-11). An attempt with it that was
   // already approved is answered again, never charged again; one still in progress isn't started twice. With
@@ -147,7 +222,8 @@ Deno.serve(async req => {
   } else if (b.status_only) {
     return reply({ unknown: true });
   }
-  const problem = payProblem(b);
+  const bankLogin = b.method === 'ach' && b.stripe_bank === 'start';
+  const problem = bankLogin ? null : payProblem(b);   // instant bank login has no numbers to check: Stripe has them
   if (problem) return reply({ error: problem });
 
   let page: Record<string, any> | null;
@@ -163,6 +239,7 @@ Deno.serve(async req => {
 
   const missing = donorProblem(b.donor);
   if (missing) return reply({ error: missing });
+  if (bankLogin) return startBank(b, ip, key);
 
   // 1. The page's rules, the method and the connection's limits.
   let start: { id: string; token: string; total: number; kind: 'sale' | 'save' };

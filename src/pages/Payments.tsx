@@ -15,6 +15,7 @@ import { Overlay } from './Pledges';
 import { BotCheckWarning, NO_KEYS, TurnstileKeys, useKeyStatus, type KeyStatus } from './IntegrationKeys';
 import { RecurringDialog, SaveCardDialog, SetupRecurringDialog } from './Recurring';
 import { processorOf, reversalQuestion } from '../lib/gatewayProcessor';
+import { StripeKeys } from './StripeKeys';
 import {
   BankFields, DAF_PROGRAMS, DafFields, MethodTabs, PAY_EN, bankBody, bankProblem, dafBody, dafProblem, emptyBank, emptyDaf, savedLabel,
   type BankValue, type DafValue, type Method,
@@ -576,6 +577,7 @@ export function PaymentsSettingsPage() {
         </div>
       ) : <p className="muted">Only the Super Admin can change the payment keys.</p>}
       {isSuperAdmin && cfg && <PaymentOptions cfg={cfg} onSaved={() => void config.reload()} />}
+      <StripeKeys />
       <TurnstileKeys />
     </section>
   );
