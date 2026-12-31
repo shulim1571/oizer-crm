@@ -1,5 +1,6 @@
 import { setRequestOrg, supabase, type Row } from './supabase';
 import { setTimezone } from './format';
+import { applyAccent } from './accent';
 
 export interface Org extends Row {
   id: string;
@@ -80,6 +81,8 @@ export function applyOrg(org: Org | null) {
   activeOrg = org;
   setTimezone(org.timezone);
   document.title = `${org.name} · FundBase`;   // the product is FundBase (Shulim, renamed 2026-11-22)
+  // The organization's accent (teal or indigo, organizations.accent); a "Primary color" below still overrides it.
+  void applyAccent(org.id).catch(() => null);
   const root = document.documentElement.style;
   if (org.primary_color) {
     root.setProperty('--accent', org.primary_color);

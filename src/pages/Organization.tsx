@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { FooterSettings } from '../components/PoweredBy';
 import { CAMPAIGN_ID_START_DEFAULT, parseCampaignIdStart, parseStaleDays, STALE_CHECK_DEFAULT } from '../lib/staleCheck';
 import { IDLE_MINUTES_DEFAULT, parseIdleMinutes } from '../lib/idle';
+import { ACCENTS, applyAccent, isAccent, type Accent } from '../lib/accent';
 
 const TIMEZONES = ['America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles', 'America/Toronto', 'Asia/Jerusalem', 'Europe/London']
   .map(v => ({ value: v, label: v }));
@@ -61,6 +62,8 @@ export default function OrganizationPage() {
       </div>
       {saved && <div className="notice">{saved} saved.</div>}
       <LogoUpload org={org} onSaved={() => { setSaved('Logo'); refresh(); }} />
+      {/* The interface accent (Moshe Henig, approved by Shulim, 2026-12-31): Fund teal or the earlier indigo. */}
+      <AccentSetting orgId={String(org.id)} onSaved={() => setSaved('Accent color')} />
       {/* One form, one Save, for the organization's details (readiness #62); the sections are headings in it. */}
       <div className="settings-section">
         <RecordForm
@@ -98,6 +101,53 @@ export default function OrganizationPage() {
       <AddressRegionSetting orgId={String(org.id)} />
       <FooterSettings />
     </section>
+  );
+}
+
+/**
+ * The accent color the whole interface uses for this organization (buttons, links, the active menu item, focus rings,
+ * charts and the payment pages): Fund teal, or FundBase's earlier indigo. Admins see it; the Super Admin changes it.
+ */
+function AccentSetting({ orgId, onSaved }: { orgId: string; onSaved: () => void }) {
+  const { isSuperAdmin } = useAuth();
+  const [accent, setAccentValue] = useState<Accent>('teal');
+  const [loaded, setLoaded] = useState<Accent>('teal');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void supabase.rpc('org_accent', { p_org: orgId }).then(({ data }) => {
+      const a = isAccent(data) ? data : 'teal';
+      setAccentValue(a); setLoaded(a);
+    });
+  }, [orgId]);
+  async function save() {
+    setBusy(true); setError(null);
+    const { error: e } = await supabase.rpc('save_org_accent', { p_accent: accent });
+    setBusy(false);
+    if (e) return setError(e.message);
+    setLoaded(accent);
+    await applyAccent(orgId).catch(() => null);
+    onSaved();
+  }
+  return (
+    <div className="settings-section card">
+      <h3>Accent Color</h3>
+      <p className="muted small">The color for buttons, links, the active menu item, focus rings, charts and the payment pages.
+        A Primary color below, if set, still takes its place.</p>
+      <div className="fields">
+        {ACCENTS.map(a => (
+          <label key={a.value} className="inline-check">
+            <input type="radio" name="org-accent" value={a.value} checked={accent === a.value} disabled={!isSuperAdmin}
+              onChange={() => setAccentValue(a.value)} />
+            <span className="accent-swatch" style={{ background: a.swatch }} aria-hidden="true" /> {a.label}
+          </label>
+        ))}
+      </div>
+      {error && <div className="error">{error}</div>}
+      {isSuperAdmin
+        ? <div className="form-actions"><div className="spacer" /><button type="button" className="btn" disabled={busy || accent === loaded} onClick={save}>{busy ? 'Saving…' : 'Save accent color'}</button></div>
+        : <p className="muted small">Only the Super Admin changes the accent color.</p>}
+    </div>
   );
 }
 

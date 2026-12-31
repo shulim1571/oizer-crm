@@ -60,7 +60,12 @@ describe('FundBase branding', () => {
     const css = readFileSync('src/styles.css', 'utf8');
     expect(css).not.toMatch(/--accent:\s*#/);   // the system's accent, never a second hardcoded one
     expect(css).not.toContain('--db-');
-    expect(css).not.toMatch(/#4f46e5|#7c3aed|#4338ca/i);
+    // The old indigo appears only in the per-organization accent rules (an organization's choice, 2026-12-31);
+    // everywhere else, and by default, it's Fund teal.
+    const start = css.indexOf('Accent per organization');
+    const end = css.indexOf('   Base\n', start);
+    expect(start).toBeGreaterThan(0);
+    expect(css.slice(0, start) + css.slice(end)).not.toMatch(/#4f46e5|#7c3aed|#4338ca/i);
     const html = readFileSync('index.html', 'utf8');
     // Moshe, 2026-11-23: the app's text stays in Inter as before FundBase; Jost only in the logo wordmark (drawn into the SVGs).
     expect(html).not.toContain('Jost');

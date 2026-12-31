@@ -34,6 +34,30 @@
 }
 
 /* ------------------------------------------------------------------
+   Accent per organization (Moshe Henig, approved by Shulim, 2026-12-31)
+   ------------------------------------------------------------------ */
+/* organizations.accent, put on <html data-accent> by lib/accent.ts. Fund teal is the default (the data-app="fundbase"
+   tokens); "indigo" brings back FundBase's earlier accent (#4f46e5, #7c3aed where a second accent shows, #eef0ff soft,
+   #4338ca text on the soft tint; #818cf8 / #a5b4fc in dark mode). Only the shades are set here: --accent itself and the
+   dark-mode accent keep coming from the token rules, so light and dark both follow. Contrast: white on #4f46e5 6.3:1,
+   #4338ca on #eef0ff 7.6:1, #a5b4fc on the dark surface 9.4:1. */
+html[data-accent="indigo"] {
+  --accent-50: #EEF2FF; --accent-100: #E0E7FF; --accent-200: #C7D2FE; --accent-300: #A5B4FC; --accent-400: #818CF8;
+  --accent-500: #4F46E5; --accent-600: #4338CA; --accent-700: #3730A3; --accent-800: #312E81; --accent-900: #1E1B4B;
+  --accent-2: #7C3AED;
+  --accent-dark: #818CF8;
+  --accent-mid: #2E2A6B;
+  --accent-soft: #EEF0FF;
+  --accent-soft-light: #EEF0FF;
+}
+html[data-accent="indigo"][data-theme="dark"] { --accent-2: #A78BFA; --accent-soft: #1D1F3A; --accent-text: #A5B4FC; }
+@media (prefers-color-scheme: dark) {
+  html[data-accent="indigo"]:not([data-theme="light"]) { --accent-2: #A78BFA; --accent-soft: #1D1F3A; --accent-text: #A5B4FC; }
+}
+
+.accent-swatch { display: inline-block; width: 16px; height: 16px; border-radius: 4px; vertical-align: -3px; border: 1px solid var(--border); }
+
+/* ------------------------------------------------------------------
    Base
    ------------------------------------------------------------------ */
 * { box-sizing: border-box; }
@@ -639,7 +663,7 @@ ul.plain li { padding: 8px 0; }
 .auth {
   /* The system's light values, whatever the device's setting (Trubase UI tokens, light). */
   --bg: #F4F5F7; --surface: #FFFFFF; --surface-2: #EEF1F4; --border: #E6E9EF; --text: #2B2D33; --text-muted: #636B78;
-  --accent: var(--accent-500); --accent-soft: #E7F3F1; --accent-text: var(--accent-600); --on-accent: #FFFFFF;
+  --accent: var(--accent-500); --accent-soft: var(--accent-soft-light, #E7F3F1); --accent-text: var(--accent-600); --on-accent: #FFFFFF;
   --danger: #C4473A; --danger-soft: #F8E8E6; color-scheme: light;
   min-height: 100%; display: flex; flex-direction: column; align-items: center; background: var(--bg); color: var(--text); padding: 0 24px;
 }
@@ -791,7 +815,7 @@ ul.plain li { padding: 8px 0; }
 /* ------------------------------------------------------------------
    Public payment page (#/give/<campaign> and /give/<campaign>). Mobile first.
 ------------------------------------------------------------------ */
-.give { --give-accent: #0E8A74; --give-ink: #2B2D33; --give-muted: #636B78; --give-line: #E6E9EF; --give-bg: #F4F5F7;   /* Trubase UI neutrals */
+.give { --give-accent: var(--accent-500, #0E8A74); --give-ink: #2B2D33; --give-muted: #636B78; --give-line: #E6E9EF; --give-bg: #F4F5F7;   /* Trubase UI neutrals */
   min-height: 100vh; background: var(--give-bg); color: var(--give-ink); font-size: 14px; line-height: 1.45; }
 .give-hero { position: relative; color: #fff; padding: 24px 16px 64px;
   background: var(--give-accent); background-size: cover; background-position: center; }   /* flat: no gradients in the UI */
@@ -899,7 +923,7 @@ ul.plain li { padding: 8px 0; }
 .bank-option-title { display: block; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--give-ink); }
 .bank-option-note { display: block; font-size: 12px; line-height: 16px; color: var(--give-muted); margin-top: 4px; }
 .bank-option-tag { display: inline-block; font-size: 12px; line-height: 16px; font-weight: 600; padding: 0 8px; border-radius: 999px; margin-inline-start: 4px;
-  background: color-mix(in srgb, var(--give-accent) 10%, #fff); color: #0C7461; vertical-align: 1px; }
+  background: color-mix(in srgb, var(--give-accent) 10%, #fff); color: var(--accent-600, #0C7461); vertical-align: 1px; }
 .ach-auth { background: #f5f6f8; border: 1px solid #e3e5ea; border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 .ach-auth-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .ach-auth p { max-height: 160px; overflow-y: auto; font-size: 12px; line-height: 1.5; margin: 8px 0; }

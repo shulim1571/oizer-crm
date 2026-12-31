@@ -3,14 +3,14 @@
   "supabase": {
     "advisor_fail_levels": ["ERROR"],
     "advisor_max_counts": {
-      "authenticated_security_definer_function_executable": 295,
+      "authenticated_security_definer_function_executable": 297,
       "rls_enabled_no_policy": 43,
       "function_search_path_mutable": 29,
-      "anon_security_definer_function_executable": 10,
+      "anon_security_definer_function_executable": 11,
       "extension_in_public": 1
     },
-    "_anon_executable_functions": "Signed-out callers reach these by design (payment page, receipts, unsubscribe, shared documents, organization lookup); rls_auto_enable is Supabase's event-trigger function and cannot be called through the API.",
-    "anon_executable_functions": ["donary_track", "org_footer", "public_cover_fee", "public_give_page", "recurring_card", "request_receipt", "resolve_org", "rls_auto_enable", "shared_document", "unsubscribe_email"],
+    "_anon_executable_functions": "Signed-out callers reach these by design (payment page, receipts, unsubscribe, shared documents, organization lookup and its accent color); rls_auto_enable is Supabase's event-trigger function and cannot be called through the API.",
+    "anon_executable_functions": ["donary_track", "org_accent", "org_footer", "public_cover_fee", "public_give_page", "recurring_card", "request_receipt", "resolve_org", "rls_auto_enable", "shared_document", "unsubscribe_email"],
     "_functions_without_jwt_verification": "Each authenticates itself: signed-in user token, API key, cron token, provider signature, per-organization secret, a secret in the URL (email-inbound, SendGrid Inbound Parse), or is the public payment page.",
     "functions_without_jwt_verification": ["sign-in", "send-messages", "message-events", "payments", "sola-webhook", "give", "recurring-charges", "api", "domains", "voice", "donary-sync", "donary-webhook", "plaid", "assistant", "phone-code", "make-ingest", "usps-address", "email-inbound", "address-suggest", "donate-line"],
     "auth_equals": {
