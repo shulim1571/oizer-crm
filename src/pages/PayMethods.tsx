@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
+import { charityCardComplete, expComplete, justCompleted } from '../lib/cardAdvance';
 
 // Bank account (ACH) and DAF card fields, shared by the public payment page and the office. These numbers go
 // to the payment function and on to Sola; nothing here keeps them.
@@ -115,8 +116,23 @@ export function BankFields({ value, onChange, L, authorization, orgName, needAgr
 // (sending them as card number and CVV gave "Invalid Trackdata", error 01465).
 const DONORS_FUND_EMAIL = false;
 
-export function DafFields({ program, value, onChange, L }: { program: string; value: DafValue; onChange: (v: DafValue) => void; L: PayLabels }) {
+/** A charity card's number, expiry and CVV as the fund needs them. With autoAdvance (the payment page, Moshe Henig,
+ *  2027-01-01), a complete 16-digit number moves on to the expiry (or the CVV when the fund has no expiry), and a
+ *  complete expiry to the CVV. */
+export function DafFields({ program, value, onChange, L, autoAdvance = false }: { program: string; value: DafValue; onChange: (v: DafValue) => void; L: PayLabels; autoAdvance?: boolean }) {
   const need = DAF_NEEDS[program] ?? { exp: true, cvv: false };
+  const expRef = useRef<HTMLInputElement>(null);
+  const cvvRef = useRef<HTMLInputElement>(null);
+  const typeCard = (raw: string) => {
+    const card = digits(raw).slice(0, 19).replace(/(\d{4})(?=\d)/g, '$1 ');
+    onChange({ ...value, card });
+    if (autoAdvance && justCompleted(charityCardComplete(value.card), charityCardComplete(card))) (need.exp ? expRef : cvvRef).current?.focus();
+  };
+  const typeExp = (raw: string) => {
+    const exp = formatExp(raw);
+    onChange({ ...value, exp });
+    if (autoAdvance && need.cvv && justCompleted(expComplete(value.exp), expComplete(exp))) cvvRef.current?.focus();
+  };
   const byEmail = DONORS_FUND_EMAIL && program === 'Donors Fund' && value.mode === 'email';
   return (
     <div className="daf-fields">
@@ -138,10 +154,10 @@ export function DafFields({ program, value, onChange, L }: { program: string; va
           <>
             <input className="wide" dir="ltr" inputMode="numeric" autoComplete="off" aria-label={L.daf_card.replace('{fund}', program)}
               placeholder={L.daf_card.replace('{fund}', program)} value={value.card}
-              onChange={e => onChange({ ...value, card: digits(e.target.value).slice(0, 19).replace(/(\d{4})(?=\d)/g, '$1 ') })} />
-            {need.exp && <input dir="ltr" inputMode="numeric" autoComplete="off" aria-label="MM/YY" placeholder="MM/YY" maxLength={5} value={value.exp}
-              onChange={e => onChange({ ...value, exp: formatExp(e.target.value) })} />}
-            {need.cvv && <input dir="ltr" inputMode="numeric" autoComplete="off" aria-label={L.cvv} placeholder={L.cvv} maxLength={program === 'Donors Fund' ? 3 : 4} value={value.cvv}
+              onChange={e => typeCard(e.target.value)} />
+            {need.exp && <input ref={expRef} dir="ltr" inputMode="numeric" autoComplete="off" aria-label="MM/YY" placeholder="MM/YY" maxLength={5} value={value.exp}
+              onChange={e => typeExp(e.target.value)} />}
+            {need.cvv && <input ref={cvvRef} dir="ltr" inputMode="numeric" autoComplete="off" aria-label={L.cvv} placeholder={L.cvv} maxLength={program === 'Donors Fund' ? 3 : 4} value={value.cvv}
               onChange={e => onChange({ ...value, cvv: digits(e.target.value).slice(0, 4) })} />}
           </>
         )}

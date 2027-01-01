@@ -552,7 +552,7 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
       {method === 'card' && (
         <>
           <p className="give-safe" dir="auto"><Lock size={16} aria-hidden="true" /> {t.safe}</p>
-          <CardFields ifieldsKey={data.payments.ifields_key} onTokens={setTokens} exp={exp} onExp={setExp} tall labels={{ card: t.card, cvv: t.cvv, exp: t.exp, loading: t.loading }} />
+          <CardFields ifieldsKey={data.payments.ifields_key} onTokens={setTokens} exp={exp} onExp={setExp} tall autoAdvance labels={{ card: t.card, cvv: t.cvv, exp: t.exp, loading: t.loading }} />
         </>
       )}
       {instantOk && (
@@ -571,7 +571,7 @@ function GiveForm({ t, data, orgId, onDone }: { t: Record<string, string>; data:
       )}
       {instant && <p className="give-safe" dir="auto"><Lock size={16} aria-hidden="true" /> {t.instant_next}</p>}
       {method === 'ach' && <BankFields value={bank} onChange={setBank} L={L} authorization={data.payments.ach_authorization} orgName={data.org.name} numbers={!instant} />}
-      {method === 'daf' && program && <DafFields program={program} value={daf} onChange={setDaf} L={L} />}
+      {method === 'daf' && program && <DafFields program={program} value={daf} onChange={setDaf} L={L} autoAdvance />}
 
       {TURNSTILE_KEY && <div ref={turnstileBox} className="give-turnstile" />}
       {chosen ? <div className="give-total" dir="auto">{t.total}: <b>{usd(total)}</b></div> : null}

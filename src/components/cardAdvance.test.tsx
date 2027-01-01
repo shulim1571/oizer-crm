@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Moving to the next card field by itself on the payment page (Moshe Henig, 2027-01-01). Sola's iFields are faked:
+// the test only ever hands the card fields the non-sensitive facts Sola's key-press callback reports.
+vi.mock('../lib/supabase', () => ({ supabase: { rpc: vi.fn(), from: vi.fn(), functions: { invoke: vi.fn() } }, requestOrgId: () => 'org-sample' }));
+const { cardDigitCount, cardNumberComplete, charityCardComplete, expComplete, justCompleted } = await import('../lib/cardAdvance');
+const { CardFields } = await import('../pages/Payments');
+const { DafFields, PAY_EN, emptyDaf } = await import('../pages/PayMethods');
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+type Sola = { addIfieldKeyPressCallback: ReturnType<typeof vi.fn>; focusIfield: ReturnType<typeof vi.fn>; setAccount: () => void; setIfieldStyle: () => void; enableAutoFormatting: () => void };
+const sola = window as unknown as Sola;
+let host: HTMLDivElement;
+const setValue = async (el: HTMLInputElement, text: string) => {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  await act(async () => { setter.call(el, text); el.dispatchEvent(new Event('input', { bubbles: true })); });
+};
+
+describe('when a card field is complete', () => {
+  it('counts digits from what Sola reports, and needs 16 (15 for Amex) plus Sola\'s valid', () => {
+    expect(cardDigitCount({ cardNumberFormattedLength: 19 })).toBe(16);           // 4111 1111 1111 1111
+    expect(cardDigitCount({ cardNumberFormattedLength: 17, issuer: 'amex' })).toBe(15);   // 3782 822463 10005
+    expect(cardDigitCount({ cardNumberFormattedLength: 15 })).toBe(12);
+    expect(cardDigitCount({ cardNumberLength: 16, cardNumberFormattedLength: 99 })).toBe(16);
+    expect(cardNumberComplete({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 19, issuer: 'visa' })).toBe(true);
+    expect(cardNumberComplete({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 17, issuer: 'amex' })).toBe(true);
+    expect(cardNumberComplete({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 16, issuer: 'visa' })).toBe(false);   // a valid 13-digit Visa: not yet
+    expect(cardNumberComplete({ lastIfieldChanged: 'card-number', cardNumberIsValid: false, cardNumberFormattedLength: 19 })).toBe(false);
+    expect(cardNumberComplete({ lastIfieldChanged: 'cvv', cardNumberIsValid: true, cardNumberFormattedLength: 19 })).toBe(false);
+    expect([expComplete('12/28'), expComplete('1/28'), expComplete('13/28'), expComplete('12/2')]).toEqual([true, false, false, false]);
+    expect([charityCardComplete('6599 9729 9945 6587'), charityCardComplete('6599 9729 9945 658')]).toEqual([true, false]);
+    expect([justCompleted(false, true), justCompleted(true, true), justCompleted(true, false)]).toEqual([true, false, false]);
+  });
+});
+
+describe('the payment page\'s card fields', () => {
+  let keyPress: ((d: object) => void) | undefined;
+  beforeEach(() => {
+    host = document.createElement('div'); document.body.appendChild(host);
+    Object.assign(sola, {
+      addIfieldKeyPressCallback: vi.fn((cb: (d: object) => void) => { keyPress = cb; }), focusIfield: vi.fn(),
+      setAccount: () => {}, setIfieldStyle: () => {}, enableAutoFormatting: () => {},
+    });
+    // Sola's script "loads" without any network.
+    const append = document.head.appendChild.bind(document.head);
+    vi.spyOn(document.head, 'appendChild').mockImplementation(<T extends Node>(n: T) => {
+      if ((n as unknown as HTMLScriptElement).dataset?.ifields) { setTimeout(() => (n as unknown as HTMLScriptElement).onload?.(new Event('load'))); return n; }
+      return append(n);
+    });
+  });
+  afterEach(() => { host.remove(); vi.restoreAllMocks(); });
+
+  function Card({ autoAdvance }: { autoAdvance: boolean }) {
+    const [exp, setExp] = useState('');
+    return <CardFields ifieldsKey="ifields_sample" onTokens={() => {}} exp={exp} onExp={setExp} autoAdvance={autoAdvance} />;
+  }
+  const mount = async (autoAdvance: boolean) => {
+    await act(async () => { createRoot(host).render(<Card autoAdvance={autoAdvance} />); });
+    await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+  };
+
+  it('moves to the expiry once Sola says the card number is complete, then to Sola\'s CVV once MM/YY is complete', async () => {
+    await mount(true);
+    const exp = host.querySelector<HTMLInputElement>('input[autocomplete="cc-exp"]')!;
+    expect(sola.addIfieldKeyPressCallback).toHaveBeenCalledTimes(1);
+    await act(async () => keyPress!({ lastIfieldChanged: 'card-number', cardNumberIsValid: false, cardNumberFormattedLength: 14, issuer: 'visa' }));
+    expect(document.activeElement).not.toBe(exp);
+    await act(async () => keyPress!({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 19, issuer: 'visa' }));
+    expect(document.activeElement).toBe(exp);
+    // Staying complete (the CVV being typed, or the number edited while still complete) doesn't jump again.
+    exp.blur();
+    await act(async () => keyPress!({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 19, issuer: 'visa' }));
+    expect(document.activeElement).not.toBe(exp);
+    await setValue(exp, '12');
+    expect(sola.focusIfield).not.toHaveBeenCalled();
+    await setValue(exp, '1228');
+    expect(exp.value).toBe('12/28');
+    expect(sola.focusIfield).toHaveBeenCalledWith('cvv');
+  });
+
+  it('an Amex number moves on at 15 digits', async () => {
+    await mount(true);
+    const exp = host.querySelector<HTMLInputElement>('input[autocomplete="cc-exp"]')!;
+    await act(async () => keyPress!({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 17, issuer: 'amex' }));
+    expect(document.activeElement).toBe(exp);
+  });
+
+  it('office card entry (no autoAdvance) stays as it was', async () => {
+    await mount(false);
+    const exp = host.querySelector<HTMLInputElement>('input[autocomplete="cc-exp"]')!;
+    keyPress?.({ lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 19, issuer: 'visa' });
+    expect(document.activeElement).not.toBe(exp);
+    await setValue(exp, '1228');
+    expect(sola.focusIfield).not.toHaveBeenCalled();
+  });
+});
+
+describe('the payment page\'s charity card fields', () => {
+  beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); });
+  afterEach(() => host.remove());
+  function Daf({ program, autoAdvance }: { program: string; autoAdvance: boolean }) {
+    const [v, setV] = useState(emptyDaf());
+    return <DafFields program={program} value={v} onChange={setV} L={PAY_EN} autoAdvance={autoAdvance} />;
+  }
+  const inputs = () => [...host.querySelectorAll<HTMLInputElement>('.daf-row input')];
+
+  it('a complete 16-digit number moves to the expiry, and a complete expiry to the CVV (Pledger)', async () => {
+    await act(async () => { createRoot(host).render(<Daf program="Pledger" autoAdvance />); });
+    const [card, exp, cvv] = inputs();
+    await setValue(card, '659997397586425');
+    expect(document.activeElement).not.toBe(exp);
+    await setValue(card, '6599973975864259');
+    expect(document.activeElement).toBe(exp);
+    await setValue(exp, '0329');
+    expect(document.activeElement).toBe(cvv);
+  });
+
+  it('a fund without an expiry (Donors Fund) moves straight to the CVV; office entry doesn\'t move', async () => {
+    await act(async () => { createRoot(host).render(<Daf program="Donors Fund" autoAdvance />); });
+    const [card, cvv] = inputs();
+    await setValue(card, '6599992999456587');
+    expect(document.activeElement).toBe(cvv);
+    host.remove(); host = document.createElement('div'); document.body.appendChild(host);
+    await act(async () => { createRoot(host).render(<Daf program="Pledger" autoAdvance={false} />); });
+    const [card2, exp2] = inputs();
+    await setValue(card2, '6599973975864259');
+    expect(document.activeElement).not.toBe(exp2);
+  });
+});
+
+describe('scope and PCI', () => {
+  it('only the payment page turns it on, and nothing reads Sola\'s frames', () => {
+    const give = readFileSync('src/pages/Give.tsx', 'utf8');
+    expect(give).toMatch(/<CardFields [^>]*autoAdvance[ >]/);
+    expect(give).toMatch(/<DafFields [^>]*autoAdvance \/>/);
+    for (const f of ['src/pages/Payments.tsx', 'src/pages/Recurring.tsx']) {
+      const src = readFileSync(f, 'utf8');
+      for (const tag of src.match(/<(CardFields|DafFields) [^>]*\/>/g) ?? []) expect(tag).not.toContain('autoAdvance');
+    }
+    const payments = readFileSync('src/pages/Payments.tsx', 'utf8');
+    expect(payments).not.toMatch(/contentWindow|contentDocument|postMessage/);
+    expect(payments).toContain("w.focusIfield?.('cvv')");
+    expect(payments).toContain('w.addIfieldKeyPressCallback(d => keyPressListener?.(d))');
+  });
+});

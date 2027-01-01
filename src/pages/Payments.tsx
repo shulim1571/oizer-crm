@@ -15,6 +15,7 @@ import { Overlay } from './Pledges';
 import { BotCheckWarning, NO_KEYS, TurnstileKeys, useKeyStatus, type KeyStatus } from './IntegrationKeys';
 import { RecurringDialog, SaveCardDialog, SetupRecurringDialog } from './Recurring';
 import { processorOf, reversalQuestion } from '../lib/gatewayProcessor';
+import { cardNumberComplete, expComplete, justCompleted, type IfieldKeyPress } from '../lib/cardAdvance';
 import { StripeKeys } from './StripeKeys';
 import {
   BankFields, DAF_PROGRAMS, DafFields, MethodTabs, PAY_EN, bankBody, bankProblem, dafBody, dafProblem, emptyBank, emptyDaf, savedLabel,
@@ -35,8 +36,14 @@ type IfieldsWindow = Window & {
   getTokens?: (onSuccess: () => void, onError: () => void, timeout: number) => void;
   setIfieldStyle?: (field: string, style: Record<string, string>) => void;
   enableAutoFormatting?: (separator?: string) => void;
+  addIfieldKeyPressCallback?: (cb: (data: IfieldKeyPress) => void) => void;
+  focusIfield?: (field: 'card-number' | 'cvv') => void;
 };
 const w = window as IfieldsWindow;
+// Sola's key-press callbacks can only be added, not removed: one is added once, and it hands each key press to the
+// card fields on screen that asked to move on by themselves (the payment page).
+let keyPressListener: ((d: IfieldKeyPress) => void) | null = null;
+let keyPressAdded = false;
 
 // Sola's script listens for its frames to say they've loaded, so it runs fresh each time card fields
 // appear, before the frames themselves.
@@ -75,15 +82,21 @@ export const expInput = (raw: string) => { const d = raw.replace(/\D/g, '').slic
 
 /**
  * Sola's card number and CVV fields, with the expiry between them: card number, expiry, CVV on one line
- * (Moshe Henig, 2026-11-10).
+ * (Moshe Henig, 2026-11-10). With autoAdvance (the payment page, Moshe Henig, 2027-01-01): a complete card number
+ * moves on to the expiry, and a complete expiry to the CVV, from Sola's key-press facts and focusIfield only (the
+ * card number and CVV stay in Sola's frames).
  */
-export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, labels = { card: 'Card number', cvv: 'CVV', exp: 'Exp.', loading: 'Loading Sola\'s secure card fields…' } }: {
+export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, autoAdvance = false, labels = { card: 'Card number', cvv: 'CVV', exp: 'Exp.', loading: 'Loading Sola\'s secure card fields…' } }: {
   ifieldsKey: string; onTokens: (get: () => Promise<{ card: string; cvv: string }>) => void; exp: string; onExp: (v: string) => void;
   /** The payment page's 46px fields instead of the office's 40px. */
   tall?: boolean;
+  /** Move to the next field by itself when one is complete (the payment page only). */
+  autoAdvance?: boolean;
   labels?: { card: string; cvv: string; exp: string; loading: string };
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const expRef = useRef<HTMLInputElement>(null);
+  const cardDone = useRef(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -109,6 +122,22 @@ export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, lab
       }, () => reject(new Error(box.current?.querySelector('[data-ifields-id="card-data-error"]')?.textContent || 'Check the card number and CVV.')), 30000);
     }));
   }, [ready, ifieldsKey, onTokens, tall]);
+  useEffect(() => {
+    if (!ready || !autoAdvance) return;
+    if (!keyPressAdded && w.addIfieldKeyPressCallback) { w.addIfieldKeyPressCallback(d => keyPressListener?.(d)); keyPressAdded = true; }
+    keyPressListener = d => {
+      if (d.lastIfieldChanged !== 'card-number') return;
+      const done = cardNumberComplete(d);
+      if (justCompleted(cardDone.current, done)) expRef.current?.focus();
+      cardDone.current = done;
+    };
+    return () => { keyPressListener = null; };
+  }, [ready, autoAdvance]);
+  const typeExp = (raw: string) => {
+    const next = expInput(raw);
+    onExp(next);
+    if (autoAdvance && justCompleted(expComplete(exp), expComplete(next))) w.focusIfield?.('cvv');
+  };
   if (!ready) return error ? <div className="error">{error}</div> : <p className="muted small">{labels.loading}</p>;
   return (
     <div ref={box} className={`card-fields ${tall ? 'tall' : ''}`}>
@@ -116,7 +145,7 @@ export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, lab
         <iframe title={labels.card} className="ifield" data-ifields-id="card-number" data-ifields-placeholder={labels.card} src={`${IFIELDS}/ifield.htm`} /></label>
       <input type="hidden" data-ifields-id="card-number-token" name="xCardNum" />
       <label className="field card-exp"><span dir="auto">{labels.exp}</span>
-        <input inputMode="numeric" maxLength={5} placeholder="MM/YY" dir="ltr" autoComplete="cc-exp" value={exp} onChange={e => onExp(expInput(e.target.value))} /></label>
+        <input ref={expRef} inputMode="numeric" maxLength={5} placeholder="MM/YY" dir="ltr" autoComplete="cc-exp" value={exp} onChange={e => typeExp(e.target.value)} /></label>
       <label className="field ifield-cvv"><span dir="auto">{labels.cvv}</span>
         <iframe title={labels.cvv} className="ifield" data-ifields-id="cvv" data-ifields-placeholder={labels.cvv} src={`${IFIELDS}/ifield.htm`} /></label>
       <input type="hidden" data-ifields-id="cvv-token" name="xCVV" />
