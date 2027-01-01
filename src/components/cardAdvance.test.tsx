@@ -156,6 +156,68 @@ describe('the payment page\'s invalid card number notice', () => {
   });
 });
 
+// Review fix (a18eaaa): Sola's script is loaded afresh each time the card fields appear, and each load starts Sola with
+// no key-press callbacks. The card fields must add theirs again after every load, and only once within a load.
+describe('when Sola\'s script loads again', () => {
+  let callbacks: ((d: object) => void)[] = [];           // this load's callbacks, as Sola keeps them
+  let loads = 0;
+  const press = (d: object) => callbacks.forEach(cb => cb(d));
+  beforeEach(() => {
+    host = document.createElement('div'); document.body.appendChild(host);
+    Object.assign(sola, { focusIfield: vi.fn(), setAccount: () => {}, setIfieldStyle: vi.fn(), enableAutoFormatting: () => {} });
+    const append = document.head.appendChild.bind(document.head);
+    vi.spyOn(document.head, 'appendChild').mockImplementation(<T extends Node>(n: T) => {
+      const script = n as unknown as HTMLScriptElement;
+      if (script.dataset?.ifields) {
+        setTimeout(() => {
+          // A fresh Sola: an empty callback list and a new addIfieldKeyPressCallback.
+          loads += 1; callbacks = [];
+          sola.addIfieldKeyPressCallback = vi.fn((cb: (d: object) => void) => { callbacks.push(cb); });
+          script.onload?.(new Event('load'));
+        });
+        return n;
+      }
+      return append(n);
+    });
+  });
+  afterEach(() => { host.remove(); vi.restoreAllMocks(); });
+
+  function Card({ flagInvalid = false }: { flagInvalid?: boolean }) {
+    const [exp, setExp] = useState('');
+    return <CardFields ifieldsKey="ifields_sample" onTokens={() => {}} exp={exp} onExp={setExp} autoAdvance flagInvalid={flagInvalid} />;
+  }
+  const COMPLETE = { lastIfieldChanged: 'card-number', cardNumberIsValid: true, cardNumberFormattedLength: 19, issuer: 'visa' };
+  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 10)); });
+
+  it('the card number still moves on to the expiry after the donor switches away from the card and back', async () => {
+    const root = createRoot(host);
+    await act(async () => { root.render(<Card />); }); await settle();
+    const before = loads;
+    let exp = host.querySelector<HTMLInputElement>('input[autocomplete="cc-exp"]')!;
+    await act(async () => press(COMPLETE));
+    expect(document.activeElement).toBe(exp);
+    expect(callbacks).toHaveLength(1);
+    // Switched away (the card fields go), then back: Sola's script loads again with no callbacks.
+    await act(async () => { root.render(<p>Bank account</p>); });
+    exp.blur();
+    await act(async () => { root.render(<Card />); }); await settle();
+    expect(loads).toBe(before + 1);
+    expect(callbacks).toHaveLength(1);                     // added again for the new load
+    exp = host.querySelector<HTMLInputElement>('input[autocomplete="cc-exp"]')!;
+    await act(async () => press(COMPLETE));
+    expect(document.activeElement).toBe(exp);              // the jump works the second time
+  });
+
+  it('within one load, the callback is added once, however often the card fields re-render', async () => {
+    const root = createRoot(host);
+    await act(async () => { root.render(<Card />); }); await settle();
+    await act(async () => { root.render(<Card flagInvalid />); });
+    await act(async () => { root.render(<Card />); });
+    expect(callbacks).toHaveLength(1);
+    expect(sola.addIfieldKeyPressCallback).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the payment page\'s charity card fields', () => {
   beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); });
   afterEach(() => host.remove());

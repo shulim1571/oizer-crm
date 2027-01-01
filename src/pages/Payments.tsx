@@ -40,10 +40,13 @@ type IfieldsWindow = Window & {
   focusIfield?: (field: 'card-number' | 'cvv') => void;
 };
 const w = window as IfieldsWindow;
-// Sola's key-press callbacks can only be added, not removed: one is added once, and it hands each key press to the
-// card fields on screen that asked to move on by themselves (the payment page).
+// Sola's key-press callbacks can only be added, not removed: one is added per load of Sola's script, and it hands each
+// key press to the card fields on screen that asked for it (the payment page). The script is loaded afresh each time
+// card fields appear (loadIfields), and each load starts Sola with no callbacks, so the callback is added again after
+// every load, and only once within a load.
 let keyPressListener: ((d: IfieldKeyPress) => void) | null = null;
-let keyPressAdded = false;
+let ifieldsLoads = 0;          // how many times Sola's script has loaded
+let keyPressAddedOn = -1;      // the load the callback was last added on
 
 // Sola's script listens for its frames to say they've loaded, so it runs fresh each time card fields
 // appear, before the frames themselves.
@@ -53,7 +56,7 @@ function loadIfields() {
     const s = document.createElement('script');
     s.src = `${IFIELDS}/ifields.min.js`;
     s.dataset.ifields = '1';
-    s.onload = () => resolve();
+    s.onload = () => { ifieldsLoads += 1; resolve(); };
     s.onerror = () => reject(new Error('Sola\'s card fields didn\'t load. Check the connection and try again.'));
     document.head.appendChild(s);
   });
@@ -129,7 +132,10 @@ export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, aut
   }, [ready, ifieldsKey, onTokens, tall]);
   useEffect(() => {
     if (!ready || !(autoAdvance || flagInvalid)) return;
-    if (!keyPressAdded && w.addIfieldKeyPressCallback) { w.addIfieldKeyPressCallback(d => keyPressListener?.(d)); keyPressAdded = true; }
+    if (keyPressAddedOn !== ifieldsLoads && w.addIfieldKeyPressCallback) {
+      w.addIfieldKeyPressCallback(d => keyPressListener?.(d));
+      keyPressAddedOn = ifieldsLoads;
+    }
     keyPressListener = d => {
       if (d.lastIfieldChanged !== 'card-number') return;
       if (autoAdvance) {
