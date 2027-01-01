@@ -15,7 +15,7 @@ import { Overlay } from './Pledges';
 import { BotCheckWarning, NO_KEYS, TurnstileKeys, useKeyStatus, type KeyStatus } from './IntegrationKeys';
 import { RecurringDialog, SaveCardDialog, SetupRecurringDialog } from './Recurring';
 import { processorOf, reversalQuestion } from '../lib/gatewayProcessor';
-import { cardNumberComplete, expComplete, justCompleted, type IfieldKeyPress } from '../lib/cardAdvance';
+import { cardNumberComplete, cardNumberInvalid, expComplete, justCompleted, type IfieldKeyPress } from '../lib/cardAdvance';
 import { StripeKeys } from './StripeKeys';
 import {
   BankFields, DAF_PROGRAMS, DafFields, MethodTabs, PAY_EN, bankBody, bankProblem, dafBody, dafProblem, emptyBank, emptyDaf, savedLabel,
@@ -86,17 +86,21 @@ export const expInput = (raw: string) => { const d = raw.replace(/\D/g, '').slic
  * moves on to the expiry, and a complete expiry to the CVV, from Sola's key-press facts and focusIfield only (the
  * card number and CVV stay in Sola's frames).
  */
-export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, autoAdvance = false, labels = { card: 'Card number', cvv: 'CVV', exp: 'Exp.', loading: 'Loading Sola\'s secure card fields…' } }: {
+export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, autoAdvance = false, flagInvalid = false, labels = { card: 'Card number', cvv: 'CVV', exp: 'Exp.', loading: 'Loading Sola\'s secure card fields…' } }: {
   ifieldsKey: string; onTokens: (get: () => Promise<{ card: string; cvv: string }>) => void; exp: string; onExp: (v: string) => void;
   /** The payment page's 46px fields instead of the office's 40px. */
   tall?: boolean;
   /** Move to the next field by itself when one is complete (the payment page only). */
   autoAdvance?: boolean;
-  labels?: { card: string; cvv: string; exp: string; loading: string };
+  /** Say at once when the card number is invalid, from Sola's validity (the payment page only). */
+  flagInvalid?: boolean;
+  labels?: { card: string; cvv: string; exp: string; loading: string; invalid?: string };
 }) {
   const box = useRef<HTMLDivElement>(null);
   const expRef = useRef<HTMLInputElement>(null);
   const cardDone = useRef(false);
+  const [invalid, setInvalid] = useState(false);
+  const cardStyle = useRef<Record<string, string>>({});
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -110,6 +114,7 @@ export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, aut
     w.enableAutoFormatting?.(' ');
     const h = tall ? 46 : 40;
     const style = { border: '1px solid #d9dce3', 'border-radius': tall ? '10px' : '8px', padding: '0 10px', margin: '0', 'font-size': tall ? '16px' : '15px', width: '100%', 'box-sizing': 'border-box', height: `${h}px`, 'line-height': `${h - 2}px` };
+    cardStyle.current = style;
     w.setIfieldStyle?.('card-number', style);
     w.setIfieldStyle?.('cvv', style);
     onTokens(() => new Promise((resolve, reject) => {
@@ -123,16 +128,24 @@ export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, aut
     }));
   }, [ready, ifieldsKey, onTokens, tall]);
   useEffect(() => {
-    if (!ready || !autoAdvance) return;
+    if (!ready || !(autoAdvance || flagInvalid)) return;
     if (!keyPressAdded && w.addIfieldKeyPressCallback) { w.addIfieldKeyPressCallback(d => keyPressListener?.(d)); keyPressAdded = true; }
     keyPressListener = d => {
       if (d.lastIfieldChanged !== 'card-number') return;
-      const done = cardNumberComplete(d);
-      if (justCompleted(cardDone.current, done)) expRef.current?.focus();
-      cardDone.current = done;
+      if (autoAdvance) {
+        const done = cardNumberComplete(d);
+        if (justCompleted(cardDone.current, done)) expRef.current?.focus();
+        cardDone.current = done;
+      }
+      if (flagInvalid) setInvalid(cardNumberInvalid(d));
     };
     return () => { keyPressListener = null; };
-  }, [ready, autoAdvance]);
+  }, [ready, autoAdvance, flagInvalid]);
+  // An invalid number also shows on Sola's field itself: a red border, set through Sola's styling call.
+  useEffect(() => {
+    if (!ready || !flagInvalid) return;
+    w.setIfieldStyle?.('card-number', invalid ? { ...cardStyle.current, border: '1px solid #C4473A' } : cardStyle.current);
+  }, [ready, flagInvalid, invalid]);
   const typeExp = (raw: string) => {
     const next = expInput(raw);
     onExp(next);
@@ -144,6 +157,7 @@ export function CardFields({ ifieldsKey, onTokens, exp, onExp, tall = false, aut
       <label className="field"><span dir="auto">{labels.card}</span>
         <iframe title={labels.card} className="ifield" data-ifields-id="card-number" data-ifields-placeholder={labels.card} src={`${IFIELDS}/ifield.htm`} /></label>
       <input type="hidden" data-ifields-id="card-number-token" name="xCardNum" />
+      {invalid && <p className="error-text card-invalid" role="alert" dir="auto">{labels.invalid ?? 'This card number isn\'t valid. Please check it.'}</p>}
       <label className="field card-exp"><span dir="auto">{labels.exp}</span>
         <input ref={expRef} inputMode="numeric" maxLength={5} placeholder="MM/YY" dir="ltr" autoComplete="cc-exp" value={exp} onChange={e => typeExp(e.target.value)} /></label>
       <label className="field ifield-cvv"><span dir="auto">{labels.cvv}</span>

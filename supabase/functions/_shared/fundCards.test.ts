@@ -26,7 +26,7 @@ describe('fund cards', () => {
     for (const f of ['give', 'payments', 'recurring-charges']) {
       expect(readFileSync(`supabase/functions/${f}/index.ts`, 'utf8')).toContain('if (need.cvv && !fundCvvOk(p.program, p.daf_cvv)) return fundCvvProblem(p.program);');
     }
-    expect(readFileSync('supabase/functions/give/index.ts', 'utf8')).toContain("error: b.method === 'daf' ? fundCardMessage(b.program, result) :");
+    expect(readFileSync('supabase/functions/give/index.ts', 'utf8')).toMatch(/error: b\.method === 'daf' \? fundCardMessage\(b\.program, result\)\s*:/);
     expect(readFileSync('src/pages/PayMethods.tsx', 'utf8')).toContain("(program === 'Donors Fund' ? /^\\d{3}$/ : /^\\d{3,4}$/).test(v.cvv)");
   });
 });

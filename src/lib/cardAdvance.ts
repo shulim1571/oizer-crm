@@ -33,6 +33,11 @@ export function cardDigitCount(d: IfieldKeyPress): number {
 export const cardNumberComplete = (d: IfieldKeyPress) =>
   d.lastIfieldChanged === 'card-number' && d.cardNumberIsValid === true && cardDigitCount(d) >= cardDigitsNeeded(d.issuer);
 
+/** The card number is wrong (Moshe Henig, 2026-12-31): as long as a complete one for its card type, or longer, and
+ *  Sola says it isn't valid. Shown at once, while the donor can still fix it. */
+export const cardNumberInvalid = (d: IfieldKeyPress) =>
+  d.lastIfieldChanged === 'card-number' && d.cardNumberIsValid === false && cardDigitCount(d) >= cardDigitsNeeded(d.issuer);
+
 /** A complete expiry: MM/YY with a real month. */
 export const expComplete = (v: string) => /^(0[1-9]|1[0-2])\/\d{2}$/.test(v);
 

@@ -4,6 +4,7 @@
 // keys or not. Requests reach this function through the rate-limiting gate (workers/give-gate); once
 // GIVE_GATE_SECRET is set, anything else is refused. The database then checks the page's rules, the method and
 // the connection's recent attempts, and the organization's own Sola key charges the gift.
+import { declineMessage } from '../_shared/declineReason.ts';
 import { fundCardMessage, fundCvvOk, fundCvvProblem } from '../_shared/fundCards.ts';
 import { botCheckDecision, donorProblem, gateCheck } from '../_shared/giveGuard.ts';
 import { apiHeaders } from '../_shared/keys.ts';
@@ -218,7 +219,8 @@ Deno.serve(async req => {
     if (a?.status === 'pending') {
       return reply({ pending: true, error: 'Your gift is still being processed. Please don\'t pay again: the office will confirm whether it went through.' });
     }
-    if (b.status_only) return reply(a ? { declined: true, error: b.method === 'daf' ? fundCardMessage(b.program, { xError: a.error }) : a.error || 'The payment wasn\'t accepted.' } : { unknown: true });
+    if (b.status_only) return reply(a ? { declined: true, error: b.method === 'daf' ? fundCardMessage(b.program, { xError: a.error })
+      : b.method === 'card' ? declineMessage({ xError: a.error }) : a.error || 'The payment wasn\'t accepted.' } : { unknown: true });
   } else if (b.status_only) {
     return reply({ unknown: true });
   }
@@ -287,7 +289,9 @@ Deno.serve(async req => {
   try {
     const g = await rpc('record_gateway_result', { p_org: b.org, p_id: start.id, p_result: kept(result) });
     if (g.status !== 'approved') {
-      return reply({ declined: true, error: b.method === 'daf' ? fundCardMessage(b.program, result) : result.xError || (b.method === 'card' ? 'The card was declined. Please check the details or try another card.' : 'The payment wasn\'t accepted. Please check the details.') });
+      // A declined card says what the decline was (insufficient funds, do not honor...), never anything sensitive.
+      return reply({ declined: true, error: b.method === 'daf' ? fundCardMessage(b.program, result)
+        : b.method === 'card' ? declineMessage(result) : result.xError || 'The payment wasn\'t accepted. Please check the details.' });
     }
     const last4 = String(g.masked_card ?? '').slice(-4);
     return reply({
